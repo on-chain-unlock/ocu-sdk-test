@@ -1,7 +1,13 @@
 # OCU CoreSDK — On-Chain-Unlock
-**v1.3.5** — Blockchain-based physical access control
+**v1.3.6** — Blockchain-based physical access control
 
 ## Changelog
+
+### v1.3.6
+- **Security:** Upgraded emergency PIN verification with `mbedTLS`, 5000-iteration key stretching, Serial Number salting, and RAM auto-zeroization.
+- **Optimization:** Consolidated system config parameters (`vault_path`, `log_max_bytes`, `log_keep_lines`) across config files (`config.txt`, `test.cfg`) and runtime settings.
+- **Fix:** Resolved frontend routing issue where overwritten routes reverted to defaults upon device reboot.
+- **BREAKING CHANGE:** Existing emergency PINs must be regenerated to support the new 5000-iteration salted hash mechanism.
 
 ### v1.3.5
 - **Optimization**: reduced logging frequency for specific security events to prevent log file bloat

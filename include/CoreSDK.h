@@ -1,5 +1,5 @@
 /**
- * CoreSDK.h  —  On-Chain Unlock · Core Library  v1.3.5
+ * CoreSDK.h  —  On-Chain Unlock · Core Library  v1.3.6
  * -------------------------------------------------------
  * Single public header. The integrator includes only this file.
  * All internals (Logic, Storage, SecureVault, Hardware, SessionManager)
@@ -37,6 +37,12 @@
  *   TT (2 hex): 00=GUEST 01=GUEST+redirect 02=ADMIN 03=ADMIN+redirect 04=NONE
  *   Same payload used for QR image, NFC NDEF record, and DeepLink.
  *
+ * WHAT'S NEW IN v1.3.6:
+ * - Security: Upgraded emergency PIN verification with mbedTLS, 5000-iteration key stretching, Serial Number salting, and RAM auto-zeroization.
+ * - Optimization: Consolidated system config parameters (vault_path, log_max_bytes, log_keep_lines) across config files (config.txt, test.cfg) and runtime settings.
+ * - Fix: Resolved frontend routing issue where overwritten routes reverted to defaults upon device reboot.
+ * - BREAKING CHANGE: Existing emergency PINs must be regenerated to support the new 5000-iteration salted hash mechanism.
+ * 
  *  WHAT'S NEW IN v1.3.5: 
  *  - Optimization: reduced logging frequency for specific security events to prevent log file bloat
  * 
@@ -163,25 +169,29 @@ typedef struct {
 } CoreHardwareConfig;
 
 /**
- * Storage configuration — injected at runtime via Core_ConfigureStorage().
+ * Storage and System Configuration — injected via Core_ConfigureStorage().
  *
- * In production these values are written into binary placeholders by
- * inject_config.py before flashing. In development they are read from
- * test.cfg or passed directly here.
+ * The fields are split into two distinct provisioning vectors:
+ * 1. Firmware-Injected: Written into binary placeholders by inject_config.py before flashing.
+ * 2. Runtime-Configured: Read from local files (test.cfg in DEV, config.txt in PROD) or passed via code.
  *
  * NULL or zero fields are ignored (Core keeps its current defaults).
  */
 typedef struct {
-    const char* serial_number;     /* Device serial number                    */
-    const char* device_key;        /* AES vault encryption key                */
-    const char* log_path;          /* e.g. "access_log.txt"                   */
-    uint32_t    log_max_bytes;     /* log rotation threshold in bytes (0 = use default 10MB) */
-    int         log_keep_lines;    /* lines to keep after rotation (0 = use default 2000)    */
-    const char* rpc_url;           /* Enjin Matrix RPC URL                    */
-    const char* ca_bundle_path;    /* e.g. "certs/cacert.pem"                 */
-    uint32_t    collection_id;     /* NFT collection ID (0 = use default)     */
-    uint32_t    token_id_override; /* 0 = read from EEPROM                    */
-    const char* default_pin;       /* Factory PIN (will be hashed with SN)    */
+    /* --- VECTOR 1: FIRMWARE INJECTION (via inject_config.py) --- */
+    const char* serial_number;     /* Device unique serial number (immutable)         */
+    const char* device_key;        /* OCU license / vault root encryption key         */
+    const char* rpc_url;           /* Enjin Matrix RPC endpoint URL                   */
+    uint32_t    collection_id;     /* NFT governance collection ID (0 = default)      */
+    const char* default_pin;       /* Factory recovery PIN (hashed with serial_number)*/
+
+    /* --- VECTOR 2: RUNTIME CONFIG (test.cfg in DEV / config.txt in PROD or Code) --- */
+    const char* vault_path;        /* Path to Vault File (e.g. "") */
+    const char* log_path;          /* Path to access log file (e.g. "access_log.txt") */
+    uint32_t    log_max_bytes;     /* Log rotation threshold (0 = use default 10MB)   */
+    int         log_keep_lines;    /* Lines to keep after rotation (0 = default 2000) */
+    const char* ca_bundle_path;    /* HTTPS/TLS CA bundle (e.g. "certs/cacert.pem")   */
+    uint32_t    token_id_override; /* Hardware Token ID override (0 = read from EEPROM)*/
 } CoreStorageConfig;
 
 typedef enum {
@@ -312,30 +322,45 @@ CoreResult Core_GetRoutes(void);
 
 /** Runtime route mode — used by Core_SetRouteMode(). */
 typedef enum {
-    CORE_ROUTE_NORMAL = 0,  /* Restore registered role (GUEST)                    */
+    CORE_ROUTE_NORMAL = 0,  /* Restores the route's default behavior.             */
     CORE_ROUTE_OPEN   = 1,  /* GUEST → NONE: anyone who signs enters (trace only) */
     CORE_ROUTE_LOCKED = 2,  /* GUEST → ADMIN: only NFT owner can enter            */
 } CoreRouteMode;
 
 /**
- * Core_SetRouteMode — changes a route's access level at runtime.
- * RAM only: reverts to registered role on reboot.
+ * Core_SetRouteMode — stages a runtime authorization override for a route.
  *
- * Route must have been registered with allow_open=true.
- * OPEN and LOCKED modes accept a valid_until timestamp for automatic revert.
+ * The override is stored in RAM and becomes effective only after a successful
+ * Sign & Save operation. Registered route definitions are never modified.
  *
- * uuid:        admin "session_uuid" cookie.
- * pid:         PID of the route to modify.
- * mode:        CORE_ROUTE_NORMAL → restore to registered role (GUEST)
- *              CORE_ROUTE_OPEN   → GUEST becomes NONE (anyone enters, wallet logged)
- *              CORE_ROUTE_LOCKED → GUEST becomes ADMIN (NFT owner only)
- * valid_until: Unix timestamp for automatic revert (0 = no auto-revert).
- *              When expired, route reverts to NORMAL automatically.
+ * Only routes registered as GUEST with allow_open=true are intended to be
+ * configurable. Routes whose default role is ADMIN are never configurable.
  *
- * JSON: { "status": "ok" | "forbidden" | "not_found" |
- *                   "not_applicable" | "open_not_allowed" }
- *   not_applicable   → route role is ADMIN
- *   open_not_allowed → route was not registered with allow_open=true
+ * IMPORTANT:
+ * The allow_open flag is part of the Guest route model and SHALL NOT be
+ * enabled for routes whose default role is not GUEST (e.g. OPEN/NONE or
+ * future custom roles). The override mechanism assumes GUEST as the default
+ * authorization state and using allow_open on other route types may result
+ * in undefined authorization behavior.
+ *
+ * uuid:        Administrator session UUID.
+ * pid:         Route PID.
+ * mode:        CORE_ROUTE_NORMAL -> removes any override and restores the
+ *                                  route's default behavior.
+ *              CORE_ROUTE_OPEN   -> Guest route becomes OPEN
+ *                                  (any authenticated wallet is accepted
+ *                                  and the address is logged).
+ *              CORE_ROUTE_LOCKED -> Guest route becomes ADMIN
+ *                                  (administrator only).
+ * valid_until: Unix timestamp for automatic override expiration
+ *              (0 = no expiration). When expired, the override is removed.
+ *
+ * JSON:
+ *   { "status": "staged" | "forbidden" | "not_found" |
+ *                "not_applicable" | "open_not_allowed" }
+ *
+ *   not_applicable   -> the route is natively ADMIN and cannot be overridden.
+ *   open_not_allowed -> the route is not configurable.
  */
 CoreResult Core_SetRouteMode(const char* uuid,
                               const char* pid,
