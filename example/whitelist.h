@@ -272,10 +272,14 @@ select option:checked{background:var(--indigo)}
     // ── CHUNK 2 : HTML struttura ────────────────────────────────────────────
     html += R"raw(
 <!-- PIN WARNING -->
+<div class="flex items-center justify-between gap-2 mb-4" style="flex-wrap:wrap">
+  <span id="teeInfo" class="mono text-micro text-dim" aria-live="polite"></span>
+  <button class="btn btn-ghost text-xxs" onclick="openSecurity()" style="padding:7px 12px">Device security</button>
+</div>
 <div id="pinWarning" class="hidden warning mb-4">
   <div class="flex items-center gap-2">
     <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" class="text-amber shrink-0"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
-    <span class="mono text-micro uppercase tracking text-amber font-bold">Security Alert: Default PIN active. Update required.</span>
+    <span class="mono text-micro uppercase tracking text-amber font-bold">Emergency PIN not configured. Offline guest access is disabled.</span>
   </div>
   <button onclick="openPinModal()" class="btn btn-ghost text-xxs shrink-0" style="padding:6px 12px">Reconfigure</button>
 </div>
@@ -543,16 +547,47 @@ select option:checked{background:var(--indigo)}
 
     // ── CHUNK 4 : modali + overlay firma whitelist ─────────────────────────
     html += R"raw(
+<div id="securityModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="securityTitle">
+  <div class="modal" style="max-width:440px;max-height:90vh;overflow:auto">
+    <h3 id="securityTitle" class="mono font-bold text-sm mb-4">Device security</h3>
+    <div id="backendDetails" class="space-y-3 mb-4" style="font-size:12px;line-height:1.65">
+      <section>
+        <p class="mono text-micro text-dim uppercase tracking font-bold">Security backend</p>
+        <div id="backendState" style="white-space:pre-line"></div>
+      </section>
+      <section style="border-top:1px solid var(--border);padding-top:10px">
+        <p class="mono text-micro text-dim uppercase tracking font-bold">Device data &amp; whitelist integrity</p>
+        <div id="integrityDetails" style="white-space:pre-line"></div>
+      </section>
+      <section style="border-top:1px solid var(--border);padding-top:10px">
+        <p class="mono text-micro text-dim uppercase tracking font-bold">Emergency PIN</p>
+        <div id="pinDetails" style="white-space:pre-line"></div>
+      </section>
+      <div id="backendPending" class="mono text-micro" style="white-space:pre-line"></div>
+      <p class="text-dim" style="font-size:11px">Runtime integrity and Secure Boot depend on the SDK and the device platform. Platform assurance is not reported by this panel.</p>
+    </div>
+    <p id="backendNote" role="status" class="text-dim mb-4" style="font-size:13px;line-height:1.55"></p>
+    <div class="space-y-3">
+      <button id="backendAction" class="btn btn-primary btn-full" onclick="stageBackend()"></button>
+      <button id="backendPin" class="btn btn-ghost btn-full" onclick="editBackendPin()">Set new PIN</button>
+      <button id="backendSave" class="btn btn-primary btn-full" onclick="signBackend()">Sign &amp; Save</button>
+      <button id="backendRecover" style="display:none" class="btn btn-danger btn-full" onclick="recoverHardware()">Reset hardware security and whitelist</button>
+      <button id="backendDiscard" class="btn btn-danger btn-full" onclick="cancelBackend()">Discard all pending changes</button>
+      <button class="btn btn-ghost btn-full" onclick="closeSecurity()">Close</button>
+    </div>
+  </div>
+</div>
+
 <!-- ── MODAL: PIN ── -->
 <div id="pinModal" class="modal-backdrop">
   <div class="modal">
-    <h3 class="mono font-bold text-sm mb-1" style="color:#fff">Update Security Protocol</h3>
-    <p class="text-micro mono text-dim mb-4">SHA256 + SN salt</p>
+    <h3 class="mono font-bold text-sm mb-1" style="color:#fff">Emergency PIN</h3>
+    <p class="text-micro mono text-dim mb-4"><span id="pinHint">Sign once to apply your PIN and all pending changes.</span></p>
     <div class="space-y-3">
-      <input type="password" id="newPin" placeholder="NEW PIN (4-8 DIGITS)" maxlength="8" style="text-align:center;letter-spacing:.5em">
-      <input type="password" id="confirmPin" placeholder="CONFIRM PIN" maxlength="8" style="text-align:center;letter-spacing:.5em">
-      <button class="btn btn-primary btn-full mt-2" onclick="executePinUpdate()">Sign &amp; Commit</button>
-      <button class="btn btn-ghost btn-full" onclick="closePinModal()">Abort</button>
+      <input type="password" id="newPin" inputmode="numeric" autocomplete="new-password" placeholder="NEW PIN (4-8 DIGITS)" maxlength="8" style="text-align:center;letter-spacing:.5em">
+      <input type="password" id="confirmPin" inputmode="numeric" autocomplete="new-password" placeholder="CONFIRM PIN" maxlength="8" style="text-align:center;letter-spacing:.5em">
+      <button id="pinCommitBtn" class="btn btn-primary btn-full mt-2" onclick="executePinUpdate()">Sign &amp; Commit</button>
+      <button class="btn btn-ghost btn-full" onclick="closePinModal()">Close</button>
     </div>
   </div>
 </div>
@@ -860,6 +895,10 @@ function renderActiveList(entries) {
 // ── API FETCH ──────────────────────────────────────────────────────────────
 async function apiFetch(url, method = "GET", body = null) {
     const opts = { method, headers:{"Content-Type":"application/json"}, credentials:"include" };
+    if (method === "POST" && url.startsWith("/api/admin/security/hardware/"))
+        opts.headers["X-OCU-Action"]="security";
+    if(method==="POST"&&url==="/api/admin/security/hardware/recover")
+        opts.headers["X-OCU-Confirm"]="RESET-OCU";
     if (body) opts.body = JSON.stringify(body);
     try {
         const r = await fetch(url, opts);
@@ -872,8 +911,17 @@ async function apiFetch(url, method = "GET", body = null) {
     // ── CHUNK 7 : JS parte 3 (actions + route control) ────────────────────
     js += R"raw(
 // ── ACTIONS ────────────────────────────────────────────────────────────────
-function openPinModal()  { document.getElementById("pinModal").classList.add("open"); }
-function closePinModal() { document.getElementById("pinModal").classList.remove("open"); }
+let pinChoice="";
+function openPinModal()  {
+    pinChoice=securityState?pendingBackend(securityState):"";
+    secEl("pinHint").textContent=pinChoice==="enable"?"Sign once to enable hardware and set this PIN.":pinChoice==="disable"?
+        "Sign once to switch to software and replace the old PIN.":"Sign once to apply your PIN and all pending changes.";
+    document.getElementById("pinModal").classList.add("open"); }
+function closePinModal() {
+    document.getElementById("pinModal").classList.remove("open");
+    document.getElementById("newPin").value = "";
+    document.getElementById("confirmPin").value = "";
+}
 
 function openDeviceNameModal() {
     document.getElementById("deviceNameInput").value =
@@ -884,10 +932,131 @@ function closeDeviceNameModal() {
     document.getElementById("deviceNameModal").classList.remove("open");
 }
 
+)raw";
+    js += R"raw(
+let securityState=null, backendBusy=false, securitySeq=0, recoveryRestart=false;
+const secEl=id=>document.getElementById(id);
+const backendName=k=>({software:"Software",optee:"OP-TEE",tpm:"TPM 2.0",none:"Unavailable"})[k]||"Unknown";
+function pendingBackend(d){
+    return d.hardware_activation_pending?"enable":d.hardware_deactivation_pending?"disable":"";
+}
+function renderSecurity(d){
+    const action=pendingBackend(d), active=backendName(d.security_backend);
+    const device=backendName(d.hardware_backend);
+    const pending=action==="enable"?"Enable "+device:action?"Switch to software":"None";
+    secEl("teeInfo").textContent="Security · "+active+(action?" · "+pending+" pending":"");
+    const storage=String(d.secure_storage||"unknown").toUpperCase();
+    const isTpm=d.hardware_enabled===true&&d.security_backend==="tpm";
+    const isTee=d.hardware_enabled===true&&d.security_backend==="optee";
+    const yesNo=v=>v===true?"Active":v===false?"Not active":"Unknown";
+    const identity=isTpm?(d.tpm_metadata_verified===true?"TPM NV copy verified":
+        d.tpm_metadata_verified===false?"TPM NV copy not verified":"TPM copy status unavailable"):
+        isTee?"TA-managed identity (no separate verification status)":
+        d.security_backend==="software"?"Local storage":"Unavailable";
+    const pinState=isTpm?"TPM NV attempt accounting":
+        isTee?(d.hardware_rollback_protection===true?"RPMB replay protection":
+            d.secure_storage==="ree_fs"?"REE FS (no hardware replay protection)":"TA-protected state"):
+        d.security_backend==="software"?"Software state":"Unavailable";
+    secEl("backendState").textContent=[
+        "Active backend   "+active,"Hardware detected   "+device,"Active storage   "+storage,
+        d.hardware_recovery_available?"Recovery storage   "+String(d.recovery_storage||"unknown").toUpperCase():""
+    ].filter(Boolean).join("\n");
+    secEl("integrityDetails").textContent=[
+        "Whitelist rollback protection   "+yesNo(d.whitelist_rollback_protection),
+        "Device identity (RPC, collection, token)   "+identity
+    ].join("\n");
+    secEl("pinDetails").textContent=[
+        "Emergency PIN   "+(d.pin_available===true?(d.pin_lockout_remaining>0?"Configured (locked)":"Available"):d.pin_available===false?(d.pin_recovery_required?"Unavailable":"Off / unavailable"):"Unknown"),
+        "PIN state protection   "+(d.pin_available===false?"Not in use":pinState),
+        "Failed attempts   "+(d.failed_pin_attempts||0),
+        "Lockout   "+(d.pin_lockout_remaining||0)+" s",
+        "Lockout events   "+(d.pin_lockout_events||0)
+    ].join("\n");
+    secEl("backendPending").textContent=[
+        "Pending change   "+pending,
+        d.pin_recovery_required?"Recovery required":d.security_alert?"Security alert recorded":""
+    ].filter(Boolean).join("\n");
+    const blocked=!d.server_online||d.pin_recovery_required||d.admin_ownership_lost;
+    let note="A verified online owner must sign all pending changes. Closing this dialog keeps them pending.";
+    if(blocked)note="A verified online administrator and a working security module are required.";
+    else if(action==="disable")note="Signing switches the security backend to software and removes the hardware policy anchor. The old PIN will be cleared. You may set a replacement before signing.";
+    else if(action==="enable")note=d.hardware_pin_required?"This SDK requires a new PIN before signing.":"Sign to activate hardware-backed policy protection. A new emergency PIN is optional; the previous PIN is cleared.";
+    else if(d.hardware_enabled)note="Switching to software removes the hardware policy anchor and clears the old PIN after signing. You can set a replacement before signing.";
+    else if(!d.hardware_available)note="Hardware protection is unavailable. Check the device and SDK installation.";
+    else note="Hardware protection and the emergency PIN are independent. Enable hardware protection and sign; setting a PIN is optional.";
+    secEl("backendNote").textContent=note;
+    const visibility=(id,on)=>{secEl(id).style.display=on?"":"none";secEl(id).disabled=backendBusy||!on;};
+    secEl("backendAction").textContent=d.hardware_enabled?"Prepare switch to software":"Enable "+device;
+    visibility("backendAction",!blocked&&!action&&d.hardware_available);
+    visibility("backendPin",!blocked);
+    visibility("backendSave",!blocked&&!!action&&!d.hardware_pin_required);
+    visibility("backendDiscard",!!action);
+    secEl("backendRecover").textContent="Reset OCU "+device+" and whitelist";
+    visibility("backendRecover",d.hardware_recovery_available===true&&d.server_online&&!d.admin_ownership_lost);
+    if(d.hardware_recovery_available)secEl("backendNote").textContent="The local security module cannot be opened. Recovery deletes the OCU whitelist and PIN. Sign in again after recovery and sign a new configuration.";
+}
+function closeSecurity(){secEl("securityModal").classList.remove("open");}
+async function openSecurity(){
+    if(backendBusy)return;
+    const d=await checkSecurityStatus();
+    if(!d){showAlert("SECURITY","Could not read the security status.");return;}
+    secEl("securityModal").classList.add("open");
+}
+function editBackendPin(){closeSecurity();openPinModal();}
+async function signBackend(){if(backendBusy)return;closeSecurity();await saveWhitelist();}
+async function cancelBackend(){
+    if(backendBusy||!confirm("Discard all pending changes, including whitelist edits?"))return;
+    closeSecurity();await discardChanges();
+}
+async function recoverHardware(){
+    if(backendBusy||wlSignStarting||wlSignNonce||!securityState?.hardware_recovery_available)return;
+    if(prompt("Permanently remove this device's OCU PIN, whitelist and hardware binding? All sessions will end. Type RESET-OCU to confirm.")!=="RESET-OCU")return;
+    backendBusy=true;renderSecurity(securityState);
+    try{
+        const r=await apiFetch("/api/admin/security/hardware/recover","POST",{});
+        const data=r?await r.json().catch(()=>({})):{};
+        closeSecurity();
+        if(r?.ok&&data.status==="recovered"){
+            recoveryRestart=true;securityState=null;
+            window.location.replace("/accesses");
+            return;
+        }
+        recoveryRestart=!!(r?.ok&&data.status==="restart_required")||data.status==="recovery_failed_restart_required";
+        if(r?.ok&&data.status==="restart_required"){
+            showAlert("RESTART REQUIRED","Restart the parent, sign in online and sign a new whitelist. Hardware protection must be enabled again.","success");
+        }else showAlert("RECOVERY NOT CONFIRMED","Restart the parent and check Device security before retrying. Do not clear device storage.");
+    }finally{backendBusy=false;}
+}
+async function stageBackend(){
+    if(backendBusy||wlSignStarting||wlSignNonce||!securityState||pendingBackend(securityState))return;
+    const enable=!securityState.hardware_enabled;
+    if(!confirm((enable?"Prepare hardware activation? Signing clears the previous PIN. You may set a new PIN before signing.":"Prepare hardware deactivation? Signing will clear the current PIN.")+
+        " This replaces any unsaved PIN change."))return;
+    backendBusy=true;renderSecurity(securityState);
+    try{
+        const r=await apiFetch("/api/admin/security/hardware/"+(enable?"enable":"disable"),"POST",{});
+        const data=r?await r.json().catch(()=>({})):{};
+        const d=await checkSecurityStatus();
+        await checkWhitelistDirty();
+        if(!r||!r.ok||data.status!=="staged"||!d||pendingBackend(d)!==(enable?"enable":"disable")){
+            const reasons={ownership_unverified:"NFT ownership could not be verified.",online_admin_required:"Wait for synchronization and sign in as the online owner.",
+                hardware_unavailable:"Hardware unavailable.",backend_inconsistent:"Check module and archive integrity.",discard_required:"Discard pending changes before switching."};
+            showAlert("SECURITY",reasons[data.status]||data.status||"Could not confirm the change. Check Device security before retrying.");
+            return;
+        }
+        // Keep the module state visible; sign immediately or optionally set a fresh PIN.
+    }finally{backendBusy=false;if(securityState)renderSecurity(securityState);}
+}
+)raw";
+    js += R"raw(
 async function checkSecurityStatus() {
+    const seq=++securitySeq;
     const r = await apiFetch("/api/admin/security/status");
     if (r && r.ok) {
-        const d = await r.json();
+        const d=await r.json().catch(()=>null);
+        if(seq!==securitySeq||!d||typeof d.hardware_enabled!=="boolean")return null;
+        securityState=d;
+        renderSecurity(d);
         const w = document.getElementById("pinWarning");
         if (w) w.classList.toggle("hidden", d.is_custom_pin === true);
         if (d.admin_ownership_lost) {
@@ -896,21 +1065,47 @@ async function checkSecurityStatus() {
                 "Verify your wallet — if you did not transfer the token, " +
                 "the device may have been compromised. Contact support.");
         }
+        return d;
     }
 }
 
 async function executePinUpdate() {
     const p1 = document.getElementById("newPin").value;
     const p2 = document.getElementById("confirmPin").value;
-    if (p1 !== p2 || p1.length < 4) { showAlert("INVALID_PIN","PINs must match, min 4 digits."); return; }
-    const r = await apiFetch("/api/admin/security/update-pin","POST",{pin:p1});
-    if (r && r.ok) {
-        closePinModal();
-        showAlert("SUCCESS","Security hash updated.","success");
+    if (p1 !== p2 || !/^\d{4,8}$/.test(p1)) {
+        showAlert("INVALID_PIN", "PINs must match and contain 4–8 digits.");
+        return;
+    }
+    const btn = document.getElementById("pinCommitBtn");
+    if (btn.disabled || wlSignNonce || wlSignStarting) return;
+    btn.disabled = true;
+    try {
         document.getElementById("newPin").value = "";
         document.getElementById("confirmPin").value = "";
-        checkSecurityStatus();
-    } else showAlert("FAILED","Could not commit PIN change.");
+        const state=await checkSecurityStatus();
+        if(!state||pendingBackend(state)!==pinChoice){
+            closePinModal();showAlert("SECURITY","The backend selection changed. Reopen Device security.");return;
+        }
+        const r = await apiFetch("/api/admin/security/update-pin", "POST", {pin:p1});
+        const d = r ? await r.json().catch(() => ({})) : {};
+        if (!r || !r.ok || d.status !== "staged") {
+            showAlert("PIN_UPDATE_FAILED", d.status || "Could not stage PIN change. Check the admin session and SDK version.");
+            return;
+        }
+        closePinModal();
+        await checkWhitelistDirty();
+        const staged=await checkSecurityStatus();
+        if(!staged||pendingBackend(staged)!==pinChoice||staged.hardware_pin_required){
+            showAlert("SECURITY","Review staged changes in Device security before signing.");return;
+        }
+        await saveWhitelist(true);
+    } catch (e) {
+        showAlert("PIN_UPDATE_FAILED", "Could not complete the PIN update. Check unsaved changes before retrying.");
+    } finally {
+        btn.disabled = false;
+        document.getElementById("newPin").value = "";
+        document.getElementById("confirmPin").value = "";
+    }
 }
 
 function showAlert(title, text, type = "error") {
@@ -1172,27 +1367,42 @@ async function executeRemove() {
 let wlSignNonce = null;
 let wlSignPollTimer = null;
 let wlSignTimerInterval = null;
+let wlSignStarting = false;
 
-async function saveWhitelist() {
+const saveErrors = {
+    storage_full:"Device storage full. Free space and retry Sign & Save.",
+    storage_error:"Storage unavailable. Check the device and retry.",
+    grandpa_sync_pending:"Proof synchronization in progress. Retry when ready.",
+    ownership_refresh_required:"Ownership verification pending. Retry shortly.",
+    security_error:"Security check failed. Sign in again.",
+    forbidden:"Admin access required. Sign in again."
+};
+async function saveWhitelist(pinUpdate = false) {
+    if (wlSignStarting || wlSignNonce) return;
+    wlSignStarting = true;
     try {
         const r = await apiFetch("/api/admin/whitelist/save", "POST");
         if (!r || !r.ok) {
             const d = r ? await r.json().catch(() => ({})) : {};
-            showAlert("SAVE_FAILED", d.status || "Could not start signing session.");
+            if(d.status==="hardware_pin_required"){await openSecurity();return;}
+            showAlert("SAVE_FAILED", d.status === "proof_unavailable_or_block_not_new"
+                ? "Cannot obtain a valid proof from a newer finalized block. Wait for a new block or check the RPC; staged changes are not active. Retry Sign & Save."
+                : (saveErrors[d.status] || d.status || "Could not start signing session. Staged changes are not active."));
             return;
         }
 
         const d = await r.json();
         wlSignNonce = d.nonce;
 
-        if (!wlSignNonce || d.status === "offline") {
-            showAlert("OFFLINE", "Server unreachable.");
+        if (!wlSignNonce || d.status !== "online" || !d.sid || d.sid === "00000000") {
+            wlSignNonce = null;
+            showAlert("SIGN_UNAVAILABLE", "Signing session unavailable. Staged changes are not active. Retry Sign & Save.");
             return;
         }
 
         // Apri l'overlay e carica il QR immediatamente
         document.getElementById("wlSignOverlay").classList.add("open");
-        document.getElementById("wlSignStatus").textContent = "Scan with admin wallet to sign";
+        document.getElementById("wlSignStatus").textContent = pinUpdate ? "PIN staged — scan with admin wallet to activate" : "Scan with admin wallet to sign";
         document.getElementById("wlSignStatus").style.color = "";
 
         const qrBox = document.getElementById("wlQrBox");
@@ -1212,7 +1422,10 @@ async function saveWhitelist() {
         pollWlSign();
 
     } catch (e) {
-        showAlert("ERROR", "Network error.");
+        closeWlSign();
+        showAlert("ERROR", "Signing session could not be started. Staged changes are not active.");
+    } finally {
+        wlSignStarting = false;
     }
 }
 
@@ -1239,32 +1452,46 @@ function startWlSignTimer(totalSec) {
 
 async function pollWlSign() {
     if (!wlSignNonce) return;
+    const polledNonce = wlSignNonce;
 
     try {
         const r = await fetch(
-            "/api/hw/status?pid=whitelist&n=" + wlSignNonce + "&t=" + Date.now(),
+            "/api/hw/status?pid=whitelist&n=" + encodeURIComponent(polledNonce) + "&t=" + Date.now(),
             { credentials: "include" }
         );
         const d = await r.json().catch(function() { return {}; });
 
-        if (d.status === "whitelist_saved") {
+        if (wlSignNonce !== polledNonce) return;
+        if (r.ok && d.status === "whitelist_saved") {
             document.getElementById("wlSignStatus").textContent = "Whitelist signed!";
             document.getElementById("wlSignStatus").style.color = "var(--green)";
             if (wlSignTimerInterval) clearInterval(wlSignTimerInterval);
             document.getElementById("wlSignTimer").textContent = "";
 
             setTimeout(function() {
+                if (wlSignNonce !== polledNonce) return;
                 closeWlSign();
                 refreshAll();
-                showAlert("SUCCESS", "Whitelist signed and activated.", "success");
+                checkSecurityStatus();
+                showAlert("SUCCESS", "Whitelist signed and activated, including any staged PIN change.", "success");
             }, 1500);
             return;
         }
 
+        if (d.status === "expired" || d.status === "session_revoked" || d.status === "no_session") {
+            closeWlSign();
+            showAlert("SIGN_EXPIRED", "Signing session ended. Changes were not confirmed. Retry Sign & Save.");
+            return;
+        }
+        if (saveErrors[d.status] || r.status===507 || r.status>=500) {
+            closeWlSign();
+            showAlert("SAVE_FAILED",saveErrors[d.status] || "Save not confirmed. Check the device before retrying.");
+            return;
+        }
         if (d.status === "whitelist_rejected") {
             document.getElementById("wlSignStatus").textContent = "Signature rejected.";
             document.getElementById("wlSignStatus").style.color = "var(--red)";
-            setTimeout(cancelWlSign, 2000);
+            setTimeout(() => { if (wlSignNonce === polledNonce) cancelWlSign(); }, 2000);
             return;
         }
 
@@ -1272,7 +1499,7 @@ async function pollWlSign() {
         // Errore di rete, ritenta al prossimo ciclo
     }
 
-    wlSignPollTimer = setTimeout(pollWlSign, 2000);
+    if (wlSignNonce === polledNonce) wlSignPollTimer = setTimeout(pollWlSign, 2000);
 }
 
 function cancelWlSign() {
@@ -1294,6 +1521,8 @@ async function discardChanges() {
     const r = await apiFetch("/api/admin/whitelist/discard", "POST");
     if (r && r.ok) {
         refreshAll();
+        checkSecurityStatus();
+        checkWhitelistDirty();
         showAlert("DISCARDED", "All unsaved changes reverted.", "success");
     } else {
         showAlert("ERROR", "Could not discard changes.");
@@ -1366,7 +1595,9 @@ document.addEventListener("DOMContentLoaded", () => {
     checkSecurityStatus();
     checkWhitelistDirty();   // [AGGIUNTA v1.3.0]
     setInterval(() => {
+        if(recoveryRestart||backendBusy)return;
         refreshAll();
+        if(!backendBusy&&secEl("securityModal").classList.contains("open"))checkSecurityStatus();
         const box = document.getElementById("logBox");
         if (box && box.style.display !== "none") loadLogs();
     }, 5000);

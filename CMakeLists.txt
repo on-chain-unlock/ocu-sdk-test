@@ -1,46 +1,41 @@
 cmake_minimum_required(VERSION 3.16)
-project(ocu_sdk_example CXX)
-
-set(CMAKE_CXX_STANDARD 17)
-
-# Example source
+project(ocu_sdk_example LANGUAGES CXX)
 add_executable(ocu_example example/main_with_sdk.cpp)
-
-# Include paths
-target_include_directories(ocu_example PRIVATE
-    include/   # CoreSDK.h
-    deps/      # httplib.h, json.hpp, opqr/
-    example/   # AuthServer.h, Routes.hpp, login.h, whitelist.h
-)
-
-# Link CoreSDK
+target_compile_features(ocu_example PRIVATE cxx_std_17)
+target_include_directories(ocu_example PRIVATE include deps example)
+set(base "${CMAKE_CURRENT_SOURCE_DIR}")
 if(WIN32)
-    target_link_libraries(ocu_example PRIVATE
-        ${CMAKE_SOURCE_DIR}/bin/windows/coresdk.lib)
-    # Copy DLL next to the executable
-    add_custom_command(TARGET ocu_example POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${CMAKE_SOURCE_DIR}/bin/windows/coresdk.dll
-            $<TARGET_FILE_DIR:ocu_example>/coresdk.dll
-    )
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "Select Windows x64")
+    endif()
+    set(runtime "${base}/bin/windows/coresdk.dll")
+    set(filename coresdk.dll)
+    target_link_libraries(ocu_example PRIVATE "${base}/bin/windows/coresdk.lib" bcrypt ws2_32)
+    if(MSVC)
+        target_compile_options(ocu_example PRIVATE /utf-8 /bigobj)
+    endif()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    find_package(Threads REQUIRED)
+    set(runtime "${base}/bin/linux-arm64/libcoresdk.so.2.0.0")
+    if(NOT EXISTS "${runtime}")
+        # The isolated QEMU builder stages its link input under the short name.
+        set(runtime "${base}/bin/linux-arm64/libcoresdk.so")
+    endif()
+    set(filename libcoresdk.so.2)
+    target_link_libraries(ocu_example PRIVATE "${runtime}" Threads::Threads)
+    set_target_properties(ocu_example PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN")
 else()
-    target_link_libraries(ocu_example PRIVATE
-        ${CMAKE_SOURCE_DIR}/bin/linux-arm64/libcoresdk.so)
+    message(FATAL_ERROR "The demo requires Windows x64 or Linux ARM64")
 endif()
-
-# Copy test.cfg next to the executable (only if it exists)
-if(EXISTS ${CMAKE_SOURCE_DIR}/test.cfg)
-    add_custom_command(TARGET ocu_example POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${CMAKE_SOURCE_DIR}/test.cfg
-            $<TARGET_FILE_DIR:ocu_example>/test.cfg
-    )
-else()
-    message(WARNING "test.cfg not found — copy test.cfg.example to test.cfg before running")
+if(NOT EXISTS "${runtime}")
+    message(FATAL_ERROR "Missing CoreSDK runtime: ${runtime}")
 endif()
-# Copy certs folder next to the executable
-add_custom_command(TARGET ocu_example POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${CMAKE_SOURCE_DIR}/example/certs
-        $<TARGET_FILE_DIR:ocu_example>/certs
-)
+add_custom_target(ocu_runtime ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${runtime}" "$<TARGET_FILE_DIR:ocu_example>/${filename}"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${base}/example/certs" "$<TARGET_FILE_DIR:ocu_example>/certs"
+    VERBATIM)
+add_dependencies(ocu_runtime ocu_example)
+if(EXISTS "${base}/test.cfg")
+    add_custom_command(TARGET ocu_runtime POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${base}/test.cfg" "$<TARGET_FILE_DIR:ocu_example>/test.cfg" VERBATIM)
+endif()

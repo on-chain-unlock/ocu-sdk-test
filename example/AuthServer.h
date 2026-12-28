@@ -27,6 +27,7 @@ public:
     struct Config {
         int         port      = 80;
         bool        use_ssl   = false;
+        bool        secure_proxy_cookie = false;
         std::string cert_path = "./certs/server.crt";
         std::string key_path  = "./certs/server.key";
         std::vector<ExtraRouteEntry> extraRoutes;
@@ -41,6 +42,7 @@ public:
         _running = false;
         if (_cleanupThread.joinable())   _cleanupThread.join();
         if (_hwResetThread.joinable())   _hwResetThread.join();
+        ocu_web::sessions.reset();
     }
 
     void start() {
@@ -50,10 +52,13 @@ public:
         // Usa Core_CleanExpired() invece di sessionMgr.cleanExpired() direttamente
         _cleanupThread = std::thread([this]() {
             while (_running) {
-                for (int i = 0; i < 600 && _running; ++i)
+                for (int i = 0; i < 600 && _running; ++i) {
                     std::this_thread::sleep_for(std::chrono::seconds(1));
-                if (_running)
+                    if ((i+1)%30==0) ocu_web::sessions.cleanup();
+                }
+                if (_running) {
                     Core_CleanExpired();
+                }
             }
         });
 
@@ -84,7 +89,8 @@ public:
 #else
         if (_config.use_ssl) {
             std::cerr << "[SERVER] ATTENZIONE: SSL richiesto ma CPPHTTPLIB_OPENSSL_SUPPORT"
-                         " non è definito. Avvio in HTTP.\n";
+                         " non è definito. Avvio annullato.\n";
+            stop();return;
         }
         httplib::Server svr;
         run_instance(svr);
@@ -98,7 +104,7 @@ private:
     std::thread       _hwResetThread;
 
     void run_instance(httplib::Server& svr) {
-        SetupRoutes(svr, _config.extraRoutes);
+        SetupRoutes(svr,_config.extraRoutes,_config.use_ssl||_config.secure_proxy_cookie);
 
         std::cout << "[SERVER] Running on port " << _config.port
                   << (_config.use_ssl ? " (HTTPS)" : " (HTTP)") << "\n";

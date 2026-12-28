@@ -9,6 +9,7 @@
 #define CPPHTTPLIB_HTTPLIB_H
 
 #define CPPHTTPLIB_VERSION "0.41.0"
+#define OCU_HTTP_BUFFER_WIPE 1
 #define CPPHTTPLIB_VERSION_NUM "0x002900"
 
 #ifdef _WIN32
@@ -893,6 +894,69 @@ namespace httplib {
      * implementation instead of std::any.
      */
     namespace detail {
+
+        // OCU: erase only owned, live bytes. Never write into a const request,
+        // beyond string::size(), or into unconsumed keep-alive input.
+        inline void ocu_zero(char* p, size_t n) noexcept {
+            volatile char* d = p;
+            while (n--) *d++ = 0;
+        }
+        inline void ocu_clear(std::string& value) noexcept {
+            if (!value.empty()) ocu_zero(&value[0],value.size());
+            value.clear();
+        }
+        struct ocu_text_guard {
+            std::string& s;
+            ~ocu_text_guard() { ocu_clear(s); }
+        };
+        struct ocu_block_guard {
+            char* p;
+            size_t n;
+            ~ocu_block_guard() { ocu_zero(p,n); }
+        };
+        template<size_t N> inline bool ocu_name(const std::string& field,
+                const char (&name)[N]) noexcept {
+            if (field.size()!=N-1) return false;
+            for (size_t i=0;i<N-1;++i)
+                if (case_ignore::to_lower(static_cast<unsigned char>(field[i]))!=name[i])return false;
+            return true;
+        }
+        inline void ocu_headers(Headers& h) noexcept {
+            for (auto& field : h) {
+                if (ocu_name(field.first,"cookie") || ocu_name(field.first,"set-cookie") ||
+                    ocu_name(field.first,"authorization") || ocu_name(field.first,"proxy-authorization"))
+                    ocu_clear(field.second);
+            }
+        }
+        // Only the owning synchronous server dispatch grants a mutable view.
+        // No const_cast, no change to Request layout and no cross-thread sharing.
+        struct ocu_dispatch {
+            Headers& headers;
+            ocu_dispatch* previous;
+            static ocu_dispatch*& current() {
+                static thread_local ocu_dispatch* ptr=nullptr;
+                return ptr;
+            }
+            explicit ocu_dispatch(Headers& h):headers(h),previous(current()){current()=this;}
+            ~ocu_dispatch(){ current()=previous; }
+        };
+        inline void ocu_forget_cookie(const Headers& h) noexcept {
+            auto* active=ocu_dispatch::current();
+            if (active && &active->headers==&h)
+                for(auto& f:active->headers)if(ocu_name(f.first,"cookie"))ocu_clear(f.second);
+        }
+        // Avoid leaving a previous allocation behind on growth.
+        inline void ocu_append(std::string& dst,const char* data,size_t n) {
+            if (n <= dst.capacity()-dst.size()) { dst.append(data,n); return; }
+            std::string grown;
+            ocu_text_guard wipe{grown};
+            const auto room = dst.max_size()-dst.size();
+            if (n<=room) grown.reserve(dst.size()+(std::max)(n,(std::min)(dst.size(),room)));
+            grown.append(dst);
+            grown.append(data,n);
+            ocu_clear(dst);
+            dst.swap(grown);
+        }
 
         using any_type_id = const void*;
 
@@ -3120,7 +3184,8 @@ namespace httplib {
         class BufferStream final : public Stream {
         public:
             BufferStream() = default;
-            ~BufferStream() override = default;
+            ~BufferStream() override { ocu_clear(buffer); }
+            void ocu_clear_sent() noexcept { ocu_clear(buffer); position = 0; }
 
             bool is_readable() const override;
             bool wait_readable() const override;
@@ -3260,6 +3325,12 @@ namespace httplib {
         public:
             stream_line_reader(Stream& strm, char* fixed_buffer,
                 size_t fixed_buffer_size);
+            ~stream_line_reader() { ocu_reset(); }
+            void ocu_reset() noexcept {
+                ocu_zero(fixed_buffer_,fixed_buffer_used_size_);
+                fixed_buffer_used_size_=0;
+                ocu_clear(growable_buffer_);
+            }
             const char* ptr() const;
             size_t size() const;
             bool end_with_crlf() const;
@@ -5107,6 +5178,7 @@ namespace httplib {
 
                 auto key = std::string(beg, key_end);
                 auto val = std::string(p, end);
+                ocu_text_guard wipe_val{val};
 
                 if (!detail::fields::is_field_value(val)) { return false; }
 
@@ -5115,7 +5187,9 @@ namespace httplib {
                     fn(key, val);
                 }
                 else {
-                    fn(key, decode_path_component(val));
+                    auto decoded = decode_path_component(val);
+                    ocu_text_guard wipe_decoded{decoded};
+                    fn(key, decoded);
                 }
 
                 return true;
@@ -5354,8 +5428,7 @@ namespace httplib {
         }
 
         inline bool stream_line_reader::getline() {
-            fixed_buffer_used_size_ = 0;
-            growable_buffer_.clear();
+            ocu_reset();
 
 #ifndef CPPHTTPLIB_ALLOW_LF_AS_LINE_TERMINATOR
             char prev_byte = 0;
@@ -5405,7 +5478,7 @@ namespace httplib {
                     assert(fixed_buffer_[fixed_buffer_used_size_] == '\0');
                     growable_buffer_.assign(fixed_buffer_, fixed_buffer_used_size_);
                 }
-                growable_buffer_ += c;
+                ocu_append(growable_buffer_,&c,1);
             }
         }
 
@@ -7187,6 +7260,7 @@ namespace httplib {
             ContentReceiverWithProgress out,
             size_t payload_max_length = (std::numeric_limits<size_t>::max)()) {
             char buf[CPPHTTPLIB_RECV_BUFSIZ];
+            ocu_block_guard wipe_input{buf,sizeof buf};
 
             detail::BodyReader br;
             br.stream = &strm;
@@ -7227,6 +7301,7 @@ namespace httplib {
             read_content_without_length(Stream& strm, size_t payload_max_length,
                 ContentReceiverWithProgress out) {
             char buf[CPPHTTPLIB_RECV_BUFSIZ];
+            ocu_block_guard wipe_input{buf,sizeof buf};
             size_t r = 0;
             for (;;) {
                 auto n = strm.read(buf, CPPHTTPLIB_RECV_BUFSIZ);
@@ -7255,6 +7330,7 @@ namespace httplib {
             detail::ChunkedDecoder dec(strm);
 
             char buf[CPPHTTPLIB_RECV_BUFSIZ];
+            ocu_block_guard wipe_input{buf,sizeof buf};
             size_t total_len = 0;
 
             for (;;) {
@@ -7430,7 +7506,9 @@ namespace httplib {
             ssize_t write_len = 0;
             for (const auto& x : headers) {
                 std::string s;
-                s = x.first;
+                ocu_text_guard wipe_line{s};
+                s.reserve(x.first.size()+x.second.size()+4);
+                s.append(x.first);
                 s += ": ";
                 s += x.second;
                 s += "\r\n";
@@ -10341,7 +10419,9 @@ namespace httplib {
             read_buff_(read_buff_size_, 0) {
         }
 
-        inline SocketStream::~SocketStream() = default;
+        inline SocketStream::~SocketStream() {
+            ocu_zero(read_buff_.data(),read_buff_.size());
+        }
 
         inline bool SocketStream::is_readable() const {
             return read_buff_off_ < read_buff_content_size_;
@@ -10381,11 +10461,13 @@ namespace httplib {
                 auto remaining_size = read_buff_content_size_ - read_buff_off_;
                 if (size <= remaining_size) {
                     memcpy(ptr, read_buff_.data() + read_buff_off_, size);
+                    ocu_zero(read_buff_.data() + read_buff_off_, size);
                     read_buff_off_ += size;
                     return static_cast<ssize_t>(size);
                 }
                 else {
                     memcpy(ptr, read_buff_.data() + read_buff_off_, remaining_size);
+                    ocu_zero(read_buff_.data() + read_buff_off_, remaining_size);
                     read_buff_off_ += remaining_size;
                     return static_cast<ssize_t>(remaining_size);
                 }
@@ -10413,10 +10495,12 @@ namespace httplib {
                 }
                 else if (n <= static_cast<ssize_t>(size)) {
                     memcpy(ptr, read_buff_.data(), static_cast<size_t>(n));
+                    ocu_zero(read_buff_.data(), static_cast<size_t>(n));
                     return n;
                 }
                 else {
                     memcpy(ptr, read_buff_.data(), size);
+                    ocu_zero(read_buff_.data(), size);
                     read_buff_off_ = size;
                     read_buff_content_size_ = static_cast<size_t>(n);
                     return static_cast<ssize_t>(size);
@@ -10488,7 +10572,7 @@ namespace httplib {
         }
 
         inline ssize_t BufferStream::write(const char* ptr, size_t size) {
-            buffer.append(ptr, size);
+            ocu_append(buffer,ptr,size);
             return static_cast<ssize_t>(size);
         }
 
@@ -11279,6 +11363,8 @@ namespace httplib {
         detail::BufferStream bstrm;
         if (!detail::write_response_line(bstrm, res.status)) { return false; }
         if (header_writer_(bstrm, res.headers) <= 0) { return false; }
+        // The serialized bytes belong to bstrm now. Hide credentials from logging.
+        detail::ocu_headers(res.headers);
 
         // Combine small body with headers to reduce write syscalls
         if (req.method != "HEAD" && !res.body.empty() && !res.content_provider_) {
@@ -11292,6 +11378,7 @@ namespace httplib {
         // Flush buffer
         auto& data = bstrm.get_buffer();
         if (!detail::write_data(strm, data.data(), data.size())) { return false; }
+        bstrm.ocu_clear_sent();
 
         // Streaming body
         auto ret = true;
@@ -11398,7 +11485,7 @@ namespace httplib {
                     return false;
                 }
 
-                req.body.append(buf, n);
+                detail::ocu_append(req.body,buf,n);
                 return true;
             },
             // Multipart FormData
@@ -11952,6 +12039,7 @@ namespace httplib {
                 req.matched_route = matcher->pattern();
                 if (!pre_request_handler_ ||
                     pre_request_handler_(req, res) != HandlerResponse::Handled) {
+                    detail::ocu_dispatch ocu_access(req.headers);
                     handler(req, res);
                 }
                 return true;
@@ -12166,6 +12254,15 @@ namespace httplib {
         Response res;
         res.version = "HTTP/1.1";
         res.headers = default_headers_;
+        // Covers malformed requests, early returns, failed writes and exceptions.
+        auto ocu_cleanup = detail::scope_exit([&]() {
+            detail::ocu_headers(req.headers);
+            detail::ocu_headers(req.trailers);
+            detail::ocu_clear(req.body);
+            detail::ocu_headers(res.headers);
+            detail::ocu_headers(res.trailers);
+            detail::ocu_clear(res.body);
+        });
 
         // Request line and headers
         if (!parse_request_line(line_reader.ptr(), req)) {
@@ -12365,6 +12462,10 @@ namespace httplib {
             }
         }
 #endif
+        // End of routing. OCU handlers have finished reading the input.
+        detail::ocu_headers(req.headers);
+        detail::ocu_headers(req.trailers);
+        detail::ocu_clear(req.body);
         auto ret = false;
         if (routed) {
             if (res.status == -1) {

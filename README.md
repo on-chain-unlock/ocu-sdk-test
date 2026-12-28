@@ -1,11 +1,34 @@
 # OCU CoreSDK — On-Chain-Unlock
-**v1.3.6** — Blockchain-based physical access control
+**2.0.0** — Blockchain-based physical access control
+
+The Linux ARM64 and Windows x64 packages supply precompiled, obfuscated libraries. Use the supplied library with the matching public header. Read the [Integrator Reference — Access protocol and security integration](OCU_CoreSDK_2.0.0_Integrator_Reference_Security.pdf) for the complete protocol, native and reference HTTP API contracts, status fields, logger event reference and implemented security controls. Start with [installation](#installation-and-upgrade), [host initialization](#lifecycle) and the [integration checklist](SECURITY.md).
+
+## Run the example
+
+[Quick start](QUICKSTART.md) · [HTTP routes](HTTP_API.md) · [Windows TPM](TPM.md) · [Linux OP-TEE](OP-TEE.md) · [Security](SECURITY.md) · [Access protocol](OCU_Access_Protocol_2.0.0.pdf) · [White paper](OCU-WhitePaper-en_2.0.0.pdf)
+
+Both bundled libraries use **test mode**, including when the example is built in Release. Copy `test.cfg.example` to `test.cfg` and set your test NFT identifiers. Use an isolated network and a disconnected test load. The example listens on all IPv4 interfaces on port 8080. The relay example can drive GPIO 18. Keep the public demo identity away from live controllers.
+
+The manufacturer injector is optional and requires a compatible, clean binary. The demo needs no injection. Never commit personalized binaries or private configuration. XOR obscures stored strings and provides no secrecy.
 
 ## Changelog
 
+### 2.0.0
+
+- **Network and TLS.** The SDK now uses libcurl with mbed TLS for outgoing HTTPS. The reference HTTP host still uses cpp-httplib. Matrix RPC certificate renewal uses a manufacturer-signed check at boot and on mismatch.
+- **Ownership.** The device verifies Enjin relay finality and Matrixchain ownership proofs locally. It resumes from verified checkpoints, checks ownership at login and periodically while eligible sessions or signed OPEN routes are active, and refreshes evidence within a 48-hour window or sooner on disagreement.
+- **Signed policy.** The wallet signature binds the whitelist, route locks, device and NFT identity, administrator, revision, minimum ownership block and PIN reference. Proofs can refresh independently. Verified ownership loss removes admin privileges while allowing recovery under a valid historical policy.
+- **Authorization.** Protected requests recheck the signed policy and applicable delegation or admin evidence. Expired delegations invalidate affected sessions. Security events revoke active sessions.
+- **Emergency PIN.** No default PIN. The signed PIN configuration takes effect after a successful whitelist commit. Failed attempts and lockout time survive restarts. A failed checkpoint write denies emergency access.
+- **Memory and web sessions.** Secure strings, masked PIN state, scoped wiping, `Core_StartWeb` and `Core_ClearThreadBuffers` reduce sensitive copies. `Core_GetPublicStatus` reports sync, connectivity, ownership, PIN availability and storage health.
+- **Hardware-backed integrity.** Optional signed activation of Windows TPM 2.0 or Linux OP-TEE protects committed policy state independently of whether a PIN is configured. TPM NV and OP-TEE RPMB add rollback protection; OP-TEE REE FS and software have no equivalent independent rollback anchor. Hardware recovery, protected identity metadata and EEPROM replacement are handled through the SDK.
+- **Upgrade.** Back up the entire storage directory. Keep the existing device identity. A compatible signed policy retains its PIN. Incompatible archives require a new signed policy. Linux hosts must relink against `libcoresdk.so.2`.
+
+See the [security and migration notes](SECURITY_AND_MIGRATION.md) for deployment details. Entries below describe the releases in which features first appeared.
+
 ### v1.3.6
 - **Security:** Upgraded emergency PIN verification with `mbedTLS`, 5000-iteration key stretching, Serial Number salting, and RAM auto-zeroization.
-- **Optimization:** Consolidated system config parameters (`vault_path`, `log_max_bytes`, `log_keep_lines`) across config files (`config.txt`, `test.cfg`) and runtime settings.
+- **Configuration.** Consolidated storage paths and log rotation settings.
 - **Fix:** Resolved frontend routing issue where overwritten routes reverted to defaults upon device reboot.
 - **BREAKING CHANGE:** Existing emergency PINs must be regenerated to support the new 5000-iteration salted hash mechanism.
 
@@ -38,7 +61,7 @@
 - **SecureEnclave v1**: `mprotect`-protected memory pages with shadow verification
 - **TLS certificate pinning**: TOFU pinning on the RPC endpoint at boot; mismatch triggers a security alert
 - **RPC response verification**: `state_queryStorageAt` cross-checks CID/TID from the blockchain response against enclave-protected values to prevent storage key substitution attacks
-- **Post-injection string obfuscation**: `inject_config.py/batch_inject` applies ADD/SUB cipher after injecting config values; runtime deobfuscation uses SHA256-derived keys
+- Added protection for configuration strings in distributed binaries.
 - **Security event logging**: coded alerts for debugger detection (S1), timing anomalies (S2), code modification (S3-S4), memory tampering (S11-S14), RPC MITM (S20-S22), TLS certificate mismatch (S30-S31)
 - **Vault V3**: a single `vault.enc` stores admin address, NFT token ID, PIN hash, signed whitelist blob, geometric nonce, and whitelist signature, all protected by AES-256-GCM with random IV
 - `admin_ownership_lost` flag in security status — warns if the signing admin no longer owns the NFT
@@ -78,6 +101,7 @@
 OCU CoreSDK is designed for **residential, SMB, and small-to-medium installations**. The standard $5/device license covers deployments where scale and criticality do not require enterprise-grade certification.
 
 **Standard license covers:**
+
 - Homes, apartments, small offices, co-working spaces
 - Boutique hospitality (under 50 access points)
 - Single ATMs or isolated banking terminals (non-networked)
@@ -86,6 +110,7 @@ OCU CoreSDK is designed for **residential, SMB, and small-to-medium installation
 - Luxury automotive (individual vehicles)
 
 **Enterprise license required when:**
+
 - Scale: 50+ access points or 200+ devices
 - Criticality: bank vaults, ATM networks, critical infrastructure
 - Certification: FIPS 140-2, PCI-DSS, ISO 27001 or equivalent required
@@ -94,6 +119,7 @@ OCU CoreSDK is designed for **residential, SMB, and small-to-medium installation
 The trigger is **scale + criticality + certification** — not the industry sector. A single ATM in a small branch qualifies for standard licensing. A national ATM network requires Enterprise.
 
 Architectural choices that reflect the standard scope:
+
 - Generic emergency PIN instead of per-user HSM
 - Public Enjin RPC endpoint instead of self-hosted node
 - Single `.so` / `.dll` instead of microservice architecture
@@ -103,35 +129,31 @@ Architectural choices that reflect the standard scope:
 
 ## Overview
 
-OCU is an embedded access control system that uses NFT ownership on the **Enjin Matrix blockchain** as the authentication mechanism. No central server stores credentials — the source of truth is the chain.
+OCU is an embedded access control system. Wallet signatures identify callers, NFT ownership on **Enjin Matrixchain** establishes administrator authority, and a signed whitelist delegates guest access.
 
-**Stack:**
-- `CoreSDK` — C++ shared library (`.so` / `.dll`), the only component the integrator touches
-- `Routes.hpp` — HTTP server layer (cpp-httplib in the reference implementation), thin wrapper around the Core API
-- `login.h` / `whitelist.h` — self-contained HTML/CSS/JS frontends, zero external CDN
-- **Wallet** — Flutter + Rust + libsodium dedicated signing app (Android/iOS)
+**Stack**
+
+- **CoreSDK** provides the public C API, wallet verification, ownership checks and signed access policy.
+- **Host application** registers routes and hardware callbacks. The reference HTTP server uses cpp-httplib.
+- **Wallet** signs login requests and policy changes.
 
 ---
 
 ## Authentication Model
 
-```text
-Wallet (Flutter/Rust)
-  └── sr25519 sign(nonce)
-        └── Core_Poll() verifies signature
-              └── Matrix RPC: NFT ownership check (MultiTokens::TokenAccounts)
-                    └── Relay GPIO pulse → physical access granted
-```
+1. The wallet signs the session nonce. The host polls with the original PID and nonce.
+2. CoreSDK verifies the sr25519 signature, then checks the route requirement. An admin must establish ownership. A delegated guest must satisfy the active signed policy and time constraints.
+3. On success, the SDK runs the registered hardware action, if any. Subsequent protected requests must call `Core_CheckAccess` again.
 
-Three access roles:
+Three access roles are available.
 
 | Role | Who enters | Whitelist required |
 |------|------------|-------------------|
 | `ADMIN` | NFT token owner only | No |
-| `GUEST` | Addresses in whitelist | Yes |
+| `GUEST` | Valid delegated wallets or an authorized administrator. Offline emergency access has separate conditions. | Yes for delegated guests and the signed PIN |
 | `NONE` | Anyone with a wallet | No — trace only |
 
-The **NONE** route does not grant privileged access. It logs the wallet address and opens the relay for traceable public events (open house, etc.). `ADMIN` and `GUEST` addresses passing through a `NONE` route are recognized with their real role and are not added to the pending list.
+A **NONE** route accepts a verified wallet for public access. It only triggers hardware when an action is bound. Never bind a relay to a provisioning or identity-only route.
 
 ---
 
@@ -142,26 +164,20 @@ The SID is the universal authentication payload — the same bytes go into QR, N
 ### Standard sessions (00–04)
 
 ```text
-ocu:[TT][NNNNNNNNNNNNNNNNNNNNNN][LLLLLL...]
-     ^^  ^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^
-     |   22-char nonce           hex(deviceLabel|routeTitle)
-     |   OCU_ + 8 hex (random)
-     |   + 10 decimal digits
-     |   (Unix epoch in tenths
-     |    of second % 10^10)
-     |
-     2-hex type byte:
-       00 = GUEST  non-persistent
-       01 = GUEST  persistent (redirect)
-       02 = ADMIN  non-persistent
-       03 = ADMIN  persistent (redirect)
-       04 = NONE   (trace only)
+ocu:<type:2 hex><nonce:22 characters><label:hex-encoded UTF-8>
+
+00 = GUEST  non-persistent
+01 = GUEST  persistent (redirect)
+02 = ADMIN  non-persistent
+03 = ADMIN  persistent (redirect)
+04 = NONE   (trace only)
 ```
 
-The wallet parses:
+The wallet parses the standard payload as follows.
+
 - `substring(4,6)` for the type
 - `substring(6,28)` for the nonce
-- `substring(28)` decoded as UTF-8 and split on `|` for device label and route title
+- `substring(28)` decoded from hexadecimal to UTF-8 and split on `|` for device label and route title
 
 The 10 timestamp digits are `(milliseconds / 100) % 10^10` — tenths of a second, modulo-wrapped to 10 digits. The wallet uses this value to compute the session countdown without any server communication. The modulo wraps every ~31 years.
 
@@ -170,107 +186,46 @@ The 10 timestamp digits are `(milliseconds / 100) % 10^10` — tenths of a secon
 Used when the admin commits whitelist changes.
 
 ```text
-ocu:10
-^^^^^^^^^^^^^^^^^
-OCU_ + 8 hex (list length, zero-padded)
-+ 64 hex (SHA256 hash of serialized entries + route locks)
+ocu:10OCU_<serialized byte length:8 hex><SHA-256 digest:64 hex>
 ```
 
-The geometric nonce encodes the list state: entry count + content hash.
+The eight digits encode the byte length of the canonical serialization. The number of whitelist entries alone cannot determine this length.
 
-The wallet signs this nonce. If the list changes between staging and signing, the nonce will no longer match and the commit is rejected.
+The signed policy binds entries, route locks, the device and NFT identity, administrator, minimum ownership block, revision and PIN reference. The wallet signs the nonce. The SDK rejects a changed policy or a different signer at commit.
 
-This prevents TOCTOU attacks on the whitelist.
+The latest proof bytes and state root can change without altering this policy. The SDK verifies ownership evidence separately against the signed identity and block floor.
 
 ---
 
-## Vault File Format (V3)
+## Vault and policy storage
 
-Single encrypted file on disk.
+The SDK manages the following files. Back them up together while the host is stopped. Use the public API to change the policy.
 
-| File | Contents | Key derivation |
-|------|----------|----------------|
-| `vault.enc` | admin address, NFT token ID, signed whitelist blob, geometric nonce, whitelist signature, PIN hash | `SHA256(serial_number + device_key + token_id)` |
+| File under `Data/` | Purpose |
+| --- | --- |
+| `vault.enc` | Encrypted policy with administrator signature, whitelist, route locks and PIN reference |
+| `vault.checkpoint` | Authenticated policy digest, block floor, revision, owner, revocation state and PIN attempt state |
+| `vault.pending` | Staged ciphertext during a commit or interrupted promotion |
+| `ownership.enc`, `ownership.checkpoint` | Independently refreshed ownership evidence and its checkpoint |
+| `policy-ownership-0.enc`, `policy-ownership-1.enc` | Alternating historical evidence for policy recovery, when present |
 
-Vault V3 uses two authenticated encryption layers.
+Keep the entire directory together, including shared proof data, pending files and synchronization state.
 
-### Outer layer — device vault
+### Encrypted policy
 
-The outer layer protects the full device state against cloning and tampering.
+The vault protects the signed whitelist, schedules, route settings and PIN reference with authenticated encryption. Keep the complete storage directory private. Editing individual files can make the policy unavailable.
 
-Key derivation:
+### Activating changes
 
-```text
-HWKey = SHA256(serial_number + device_key + token_id)
-```
+Changes remain pending until the administrator signs them. Use `Core_Admin_IsWhitelistDirty` to check for pending changes and `Core_Admin_DiscardChanges` to revert them.
 
-Protected JSON fields:
+Before activation, the SDK verifies the signature and ownership, requires a higher revision and rejects a lower ownership block. The same finalized block can support a later revision.
 
-```json
-{
-  "addr": "admin wallet address",
-  "nft": 1234,
-  "nonce": "geometric nonce",
-  "sig": "sr25519 signature",
-  "pinHash": "SHA256(pin + serial_number)",
-  "wl": "<base64 encrypted whitelist blob>",
-  "magic": "V3"
-}
-```
-
-### Inner layer — whitelist blob
-
-The whitelist is encrypted independently from the vault metadata.
-
-Key derivation:
-
-```text
-IDKey = SHA256(serial_number + nft_token_id + admin_address)
-```
-
-Protected JSON fields:
-
-```json
-{
-  "entries": [...],
-  "locks": [...],
-  "magic": "WL"
-}
-```
-
-The encrypted whitelist blob is stored inside the outer vault. There is no separate `whitelist.enc`.
-
-### Encryption format
-
-Both layers use:
-
-- **AES-256-GCM**
-- **Random 96-bit IV** generated from `/dev/urandom`
-- **128-bit authentication tag**
-
-Binary layout:
-
-```text
-[IV(12)][AUTH_TAG(16)][CIPHERTEXT]
-```
-
-AES-GCM provides confidentiality, integrity, and authenticity in a single operation. Any modification to the ciphertext, IV, tag, or protected JSON causes decryption failure.
-
-### Atomic signed state
-
-Whitelist entries and route locks are not activated immediately.
-
-Changes are written into a provisional copy and become active only after an administrator signs the geometric nonce through the wallet.
-
-The signed vault is atomic:
-- either the entire vault is valid
-- or the entire update is rejected
-
-Partial updates are impossible.
+The SDK saves historical evidence, writes `vault.pending`, commits its digest in `vault.checkpoint`, then promotes the pending file. After interruption, only a matching authenticated policy can be accepted. A failed storage check can prevent the update. Keep the complete directory available for recovery.
 
 ### Device label
 
-A plaintext file is stored alongside the vault:
+The SDK stores the human-readable label separately in plaintext. Use a trailing directory separator in `vault_path` to place this file in the storage base directory.
 
 ```text
 device_label.txt
@@ -285,14 +240,16 @@ It contains the human-readable device name, up to 20 characters.
 ```cpp
 Core_Configure(&hw);          // GPIO, EEPROM callbacks
 Core_ConfigureStorage(&cfg);   // serial, key, RPC URL, paths
-Core_Init();                  // load signed vault, initialize session manager
+if (!Core_Init()) return EXIT_FAILURE;  // stop on initialization failure
 
 Core_RegisterRoute("relay",    CORE_ROLE_GUEST, "DOOR-1",         nullptr, true);
 Core_RegisterCommand("relay",   18, 2000);  // GPIO 18, 2s pulse
 Core_RegisterRoute("accesses", CORE_ROLE_ADMIN, "ACCESS CONTROL", "/accesscontrol", false);
 Core_RegisterRoute("admin",    CORE_ROLE_ADMIN, "ADMIN PANEL",    "/setting",        false);
 
-// ... HTTP server loop ...
+// Check registration results before serving requests.
+// Core_Init() can return while the ownership worker is still syncing.
+// Serve requests, call Core_CleanExpired() periodically, then stop the host.
 
 Core_Shutdown();
 ```
@@ -301,15 +258,17 @@ Core_Shutdown();
 
 ## API Reference
 
+The names below are native C API exports. The [Integrator Reference](OCU_CoreSDK_2.0.0_Integrator_Reference_Security.pdf) specifies result envelopes and the separate reference parent HTTP routes. A native HTTP-like code does not establish that the parent exposes an identical URL or response.
+
 ### Lifecycle
 
 | Function | Description |
 |----------|-------------|
-| `Core_Configure(hw)` | Set GPIO/EEPROM callbacks. `NULL` = simulation mode |
-| `Core_ConfigureStorage(cfg)` | Inject runtime config. `NULL` fields are ignored |
+| `Core_Configure(hw)` | Set GPIO/EEPROM callbacks before initialization. Keep callbacks and the configuration alive. |
+| `Core_ConfigureStorage(cfg)` | Set runtime paths and options. `NULL` fields are ignored |
 | `Core_Init()` | Load signed vault and initialize session manager |
 | `Core_Shutdown()` | Flush log, cleanup |
-| `Core_CleanExpired()` | Remove stale sessions (call every ~10 min) |
+| `Core_CleanExpired()` | Explicit maintenance of expired sessions. The SDK also runs its own cleanup. |
 
 ### Route registry
 
@@ -318,44 +277,50 @@ Core_Shutdown();
 | `Core_RegisterRoute(pid, role, title, redirect, allow_open)` | Register an access point |
 | `Core_RegisterCommand(pid, pin, ms)` | Bind GPIO relay to a route |
 | `Core_GetRoutes()` | List all registered routes (for admin panel) |
-| `Core_SetRouteMode(uuid, pid, mode, valid_until)` | Change route access level at runtime: `NORMAL` / `OPEN` / `LOCKED` (requires `allow_open=true`) |
+| `Core_SetRouteMode(uuid, pid, mode, valid_until)` | Stage NORMAL, OPEN or LOCKED on an eligible GUEST route. Sign and commit to activate it. |
 
 ### Auth flow
 
 | Function | Description |
 |----------|-------------|
-| `Core_Start(pid, cookie_uuid)` | Begin session, returns SID + nonce |
-| `Core_GetSessionPayload(nonce)` | Retrieve SID for NFC/QR refresh |
-| `Core_Poll(pid, nonce)` | Check signature + NFT, fire relay if verified |
-| `Core_Emergency(nonce, pin, pid)` | Emergency PIN access — active when server is unreachable or EEPROM is missing |
+| `Core_Start(pid, cookie_uuid)` | Begin a session. Keep the returned `session_uuid` on the server. |
+| `Core_StartWeb(pid, uuid, cookieOut, capacity)` | Receive the internal UUID separately from JSON using a writable `CORE_COOKIE_BYTES` (128-byte minimum) buffer; 400 invalid_buffer. Keep UUID server-side and wipe the temporary buffer. |
+| `Core_ClearThreadBuffers()` | Wipe SDK result buffers on the calling thread after copying required fields. |
+| `Core_GetSessionPayload(nonce)` | Retrieve SID and nonce for the existing flow; 200 ok, 400 invalid_nonce or 404 expired. Restrict access to the pending context. |
+| `Core_Poll(pid, nonce)` | Continue authentication or confirm a signed policy commit. The SDK runs any registered action on successful access. Read the role from the result. For a persistent wallet session, use Core_GetAddress with the internal UUID. |
+| `Core_Emergency(nonce, pin, pid)` | Guest access in eligible offline or recovery conditions. Requires a valid nonce and a PIN committed in the signed policy. |
 | `Core_Logout(uuid)` | Invalidate session |
 
-### Administration (requires ADMIN session)
+### Administration (requires ADMIN session unless marked public)
 
 | Function | Description |
 |----------|-------------|
-| `Core_Admin_GetWhitelist(uuid)` | Full whitelist with temporal constraints |
-| `Core_Admin_GetPending(uuid)` | Last 10 unauthorized attempts |
+| `Core_Admin_GetWhitelist(uuid)` | Active or provisional entries (address, valid_from, valid_to, name). Current native response does not serialize recurring schedules. |
+| `Core_Admin_GetPending(uuid)` | Pending applicant addresses (up to 10); not an audit trail or an authorization list. |
 | `Core_Admin_ApproveAddress(uuid, addr, name)` | Promote pending → whitelist (provisional) |
-| `Core_Admin_AddAddress(uuid, addr, name, from, to, schedule)` | Direct whitelist injection (provisional) |
+| `Core_Admin_AddAddress(uuid, addr, name, valid_from, valid_to, schedule_json)` | Stage a new delegated address |
 | `Core_Admin_RemoveAddress(uuid, addr)` | Revoke access (provisional) |
-| `Core_Admin_SaveWhitelist(uuid, pid)` | Start `ocu:10` signing session — signs and activates provisional list |
+| `Core_Admin_SaveWhitelist(uuid, pid)` | Start `ocu:10`. Complete wallet signing and poll until `whitelist_saved`. |
 | `Core_Admin_IsWhitelistDirty(uuid)` | Returns `{ dirty: true/false }` — provisional ≠ active? |
 | `Core_Admin_DiscardChanges(uuid)` | Revert provisional to last signed version |
-| `Core_Admin_UpdatePin(uuid, pin)` | Change emergency PIN (min 4 digits) |
-| `Core_Admin_GetSecurityStatus(uuid)` | PIN status, token ID, failed attempts, ownership flag |
+| `Core_Admin_UpdatePin(uuid, pin)` | Stage emergency PIN (4–128 bytes native; reference UI restricts 4–8 decimal digits). 200 staged; 400 pin_too_short/pin_too_long; 403 forbidden/pin_backend_unavailable. Sign to activate. |
+| `Core_Admin_GetSecurityStatus(uuid)` | Protected status: PIN timer, detected/active hardware, secure storage, rollback protection, identity and recovery. |
+| `Core_Admin_EnableHardwareSecurity(uuid)` | Stage hardware integrity protection; optional PIN. 200 staged with signature_required=true; 403 forbidden, 409 transition/backend/ownership conflict, 500 backend_error. Sign to activate. |
+| `Core_Admin_DisableHardwareSecurity(uuid)` | Same staging response contract; sign the switch to software. Existing hardware PIN is cleared unless a fresh replacement PIN is staged. |
+| `Core_Admin_RecoverHardwareSecurity(uuid)` | Authorized online recovery of a recognized hardware binding; destructive to local access policy. 200 recovered/restart_required; 403 forbidden; 409 recovery conflict; 500 backend_error. Inspect status and re-enroll. |
+| `Core_Admin_RecoverTPM(uuid)` | Windows compatibility alias for hardware recovery; 409 tpm_unavailable on other platforms. |
 | `Core_Admin_GetLogs(uuid, n)` | Last N access log lines |
 | `Core_Admin_Reboot(uuid)` | Async reboot (500 ms delay) |
-| `Core_Admin_GetNftInfo()` | Check token minted + owner (no auth required) |
+| `Core_Admin_GetNftInfo()` | Public native informational lookup of token and owner; 200 eeprom_missing if no live token, 503 rpc_error on RPC exception. Not proof of ownership or permission to enroll. |
 | `Core_Admin_GetDeviceLabel()` | Get device label (no auth required) |
-| `Core_Admin_SetDeviceLabel(uuid, label)` | Set device label (max 20 chars) |
+| `Core_Admin_SetDeviceLabel(uuid, label)` | Set device label (max 20 bytes) |
 
 ### Authorization
 
 | Function | Description |
 |----------|-------------|
-| `Core_GetRole(uuid)` | Returns `CORE_ROLE_ADMIN / GUEST / NONE` |
-| `Core_CheckAccess(uuid, pid)` | Boolean role check against route requirement |
+| `Core_GetRole(uuid)` | Returns `CORE_ROLE_ADMIN`, `CORE_ROLE_GUEST`, `CORE_ROLE_NONE` or `CORE_ROLE_UNKNOWN` for absent or invalid sessions. |
+| `Core_CheckAccess(uuid, pid)` | Revalidate the session and check the route requirement on each protected request. |
 | `Core_GetAddress(uuid)` | Returns wallet address associated with a UUID session |
 
 ### Diagnostics
@@ -363,23 +328,45 @@ Core_Shutdown();
 | Function | Description |
 |----------|-------------|
 | `Core_GetVersion()` | SDK version string |
-| `Core_IsServerOnline()` | Gateway reachability |
+| `Core_IsServerOnline()` | Reported connectivity, including active synchronization |
+| `Core_GetPublicStatus()` | Public readiness, ownership, PIN and storage information |
+| `Core_GetOwnershipStatus()` | Compatibility entry point for the same public JSON |
 | `Core_GetTokenID()` | Token ID from EEPROM or override |
 | `Core_HandleHardwareReset()` | Call every ~100 ms, handles ≥10 s physical reset |
+
+#### Public status
+
+| Fields | Interpretation |
+| --- | --- |
+| `login_state`, `server_online`, `sync_in_progress`, `in_sync`, `loading`, `sync_retry` | Show progress during synchronization. Keep admin login disabled until ready. Active sync reports online. |
+| `ownership_verified`, `nft_owner_changed`, `ownership_absent`, `admin_ownership_lost` | Distinguish an unresolved check from verified loss. Warn the owner when loss is confirmed. |
+| `guest_during_sync` | Guest continuity hint; only the SDK can authorize an eligible request. |
+| `ownership_emergency` | Ownership verification emergency, distinct from an ordinary synchronization retry. |
+| `eeprom_recovery`, `eeprom_reconfiguring`, `eeprom_error` | Missing/unreadable chip, replacement in progress or identity transition fault. |
+| `pin_set` | Usable PIN configured; does not establish that it is unlocked or that the route permits it. |
+| `disk_full`, `storage_error`, `pin_storage`, `whitelist_storage`, `proof_storage` | Per-target results are `ok`, `full` or `io_error`. Check free space and permissions before retrying. |
+| `whitelist_update_blocked`, `proof_update_blocked` | Identify which update could not be stored. |
+
+The protected security endpoint also reports `audit_write_error` and `audit_write_failures`. See [HTTP routes](HTTP_API.md). These public fields guide the UI. Authorization remains an SDK decision.
 
 ---
 
 ## Emergency Mode
 
-Emergency mode activates in two equivalent scenarios:
-- **Server unreachable** — the gateway cannot be contacted
-- **EEPROM missing** — token ID is 0, on-chain verification impossible
+Emergency access requires an eligible offline or degraded ownership/EEPROM recovery context, a valid session nonce for the requested PID, a currently eligible GUEST route and an active verified policy with a signed PIN. An EEPROM fault alone grants no access. ADMIN routes remain unavailable through this path.
 
-In both cases the behavior is identical:
-- `GUEST` routes → accessible with PIN only
-- `ADMIN` routes → not accessible
-- Whitelist → ignored
-- Route locks → ignored
+Stage a PIN using `Core_Admin_UpdatePin`, then save and sign the whitelist. The native API accepts 4–128 bytes; the reference parent UI uses 4–8 decimal digits. An unset PIN disables offline guest access. The legacy `default_pin` field is ignored.
+
+| Core_Emergency result | Meaning |
+| --- | --- |
+| 200 `verified` | The SDK completed the emergency check and ran the configured action, if any. |
+| 401 `invalid_pin` | The attempt failed and was recorded. |
+| 403 `emergency_not_allowed` | The route or PIN configuration is ineligible. |
+| 401 `expired`, `session_not_found`, `session_revoked`, `security_error`, `ownership_refresh_required`, `pin_not_configured` or `emergency_not_allowed` | Request a fresh eligible session or resolve the underlying policy/backend fault. A generic 401 is not necessarily a wrong PIN. |
+| 404 `not_found` | PID is not registered. |
+| 409 `conflict` | Effective online access conflicts with emergency mode. |
+| 429 `pin_locked` or `locked` | Wait for the SDK-provided `remaining` seconds. |
+| 500 or 507 `pin_storage_error` | The checkpoint could not be safely updated. Check storage before retrying. |
 
 ### PIN lockout
 
@@ -391,13 +378,35 @@ Lockout progression after 3 failed attempts:
 | 4 | 10 min |
 | 5 | 20 min |
 | 6 | 40 min |
-| 7+ | **240 min** (cap) |
+| 7 | 80 min |
+| 8 | 160 min |
+| 9+ | **240 min** (cap) |
 
-The counter is reset by:
-- a correct emergency PIN entry
-- a successful **ADMIN** blockchain authentication
+The SDK persists attempt accounting before granting access; a crash can consume an attempt. Restart preserves the count. Waiting releases the lock while retaining the progression. A backend reload can restart a pending interval; OP-TEE REE FS adds a five-minute cold hold. Display the returned remaining seconds rather than calculating an independent timeout.
 
-The PIN is stored as `SHA256(pin + serial_number)` — unique per device and immune to rainbow tables.
+A correct PIN must persist the reset before access. A successful admin login also requests a reset. If that write fails, the previous count remains. Monitor `PIN_RESET_WRITE_FAILED`.
+
+The software PIN path uses a salted, stretched verifier. Hardware-backed PIN verification uses the selected backend; OP-TEE compares the PIN inside the TA and does not export its verifier. Choose a long unpredictable PIN. Do not treat software storage as equivalent to hardware protection.
+
+---
+
+## Hardware integrity protection
+
+New deployments begin in software mode. Hardware detection is not activation. Use the protected status API to identify the detected backend and active storage.
+
+| Backend | Policy integrity and PIN state | Independent rollback protection |
+| --- | --- | --- |
+| Software | Authenticated local state and software PIN verification | No |
+| TPM 2.0 (Windows) | Local broker, NV epoch and optional PIN_FAIL slots; optional NV identity metadata | NV policy generation protection |
+| OP-TEE + RPMB (Linux) | Signed TA, protected PIN comparison, timer and RPMB record | RPMB |
+| OP-TEE + REE FS (Linux) | Signed TA with filesystem-backed protected storage | No RPMB-equivalent rollback protection |
+
+1. Log in online as the verified owner. Stage hardware activation using the admin API.
+2. Optionally stage a new PIN; hardware integrity does not require one. Sign and commit once.
+3. Confirm `whitelist_saved` and inspect the protected status, including `hardware_enabled`, `security_backend`, `secure_storage` and `whitelist_rollback_protection`.
+4. To disable hardware, stage and sign the transition. A replacement PIN must be entered to enable emergency access in software again. Never silently fall back from an enrolled unavailable hardware backend to a software PIN.
+
+Use the reference parent for the UI, the PDF for the full protected status and recovery contract, and [TA integration](TA/README.md) for manufacturer requirements.
 
 ---
 
@@ -434,90 +443,87 @@ Route locks are stored inside the signed whitelist blob as entries shaped like:
 
 ## Filesystem Layout
 
-On embedded targets it is recommended to separate the program directory from the data directory. The program directory lives on firmware flash (effectively read-only at runtime), while the data directory lives on a separate writable partition (eMMC, SD, tmpfs).
+Keep the application on firmware flash and the state on persistent writable storage. A volatile filesystem loses the lockout state and verified checkpoints at power loss. For `vault_path=/data/`, the SDK creates `/data/Data/` and migrates recognized legacy files when possible.
 
-```text
-/firmware/                  ← program directory (firmware flash)
-    ocu_core                ← CoreSDK executable / .so
-    certs/
-        cacert.pem          ← CA bundle for HTTPS RPC
-
-/data/                      ← data directory (writable partition)
-    vault.enc               ← signed vault (whitelist, PIN hash, route locks, admin identity)
-    access_log.txt          ← grows over time, auto-rotated at 10MB
-    device_label.txt        ← 20 chars max
-```
+| Example path | Contents |
+| --- | --- |
+| `/firmware/libcoresdk.so.2.0.0` | Linux shared library |
+| `/firmware/certs/cacert.pem` | Trusted CA bundle |
+| `/data/Data/` | Vault, ownership evidence, shared proof data, pending files and checkpoints |
+| `/data/access_log.txt` | Separately configured rotating log |
+| `/data/device_label.txt` | Device label for the example base path |
 
 ### Why separate them
 
-- The vault can grow with whitelist size — keeping it on firmware flash risks filling a limited partition
-- Separating data makes factory reset trivial: wipe `/data/`, firmware is untouched
-- Log rotation can be applied to `/data/` independently without touching the program
+- Whitelist and proof growth require space for both the current files and temporary replacements. Use the update status fields to detect blocked writes.
+- Keep one writer per storage directory. Stop the host and back up the entire directory before an upgrade.
+- Log rotation is independent of policy storage. Use the supported physical reset procedure when decommissioning a device.
 
-### Configuration in `main_with_sdk.cpp`
+### Storage configuration in the host application
 
 ```cpp
 CoreStorageConfig cfg = {};
 cfg.log_path       = "/data/access_log.txt";
-cfg.vault_path     = "/data/vault.enc";
+cfg.vault_path     = "/data/";  // base directory, SDK appends Data/
 cfg.ca_bundle_path = "/firmware/certs/cacert.pem";
 Core_ConfigureStorage(&cfg);
 ```
 
 ---
 
+## Implemented security protections
+
+| Area | Controls |
+| --- | --- |
+| Authentication | sr25519 wallet verification, PID and session binding, challenge expiry and single-operation handling |
+| Chain verification | GRANDPA finality and authority transitions, authenticated Matrixchain state, local ownership proof verification, incremental checkpoints and live-check-triggered refresh |
+| Authorization | Signed whitelist, delegation schedules, signed route overrides, per-request checks and revocation |
+| Persistent state | Authenticated encryption, signed policy commitment, revision and block floors, historical ownership witness and interrupted-commit recovery |
+| Emergency access | No default PIN, route-specific eligibility, persistent progressive lockout, owner-authorized reset and storage failure handling |
+| Hardware integrity | Signed activation, TPM NV policy anchor or OP-TEE protected record, optional PIN, RPMB replay protection when active, enrolled-backend consistency checks |
+| Runtime integrity and memory | Anti-debug and runtime integrity checks, security-event session revocation, secure buffers, masked state and scoped wiping |
+| Secure communication | libcurl with mbed TLS, certificate-chain and hostname validation, manufacturer-signed Matrix RPC pin checks |
+| Web sessions and operations | Separate opaque browser token mapping in the reference parent, result-buffer cleanup, rotating security logs, public readiness and protected diagnostics |
+
+The PDF gives the detailed inventory and limitations. The [backend comparison and validation notes](SECURITY_AND_MIGRATION.md#hardware-backend-comparison) distinguish protected storage from replay resistance. These controls are not a certification; hardware-specific guarantees depend on the platform and selected backend. Secure boot, authenticated OTA, physical enclosure and actuator protection remain manufacturer responsibilities.
+
 ## Security Notes
 
-- **No plaintext keys on disk.** Vault is AES-256-GCM with random IV per write. Config strings in the binary are XOR-obfuscated post-injection with SHA256-derived keys.
-- **Signature verification** uses sr25519 via `sp_core` (Substrate-compatible).
-- **Signed whitelist**: all changes are staged provisionally. They become active only after the admin signs the geometric nonce with their wallet. The vault stores the signature; any modification invalidates it.
-- **Nonce** = `OCU_` + 8 hex bytes from `/dev/urandom` + 10 decimal digits (Unix epoch in tenths of second, modulo `10^10`). Session expires in 120 s.
-- **NFT check** uses `state_queryStorageAt` with response verification — CID and TID extracted from the blockchain response are cross-checked against enclave-protected values. This prevents storage key substitution attacks.
-- **TLS certificate pinning** (TOFU) on the RPC endpoint. A mismatch triggers a security alert and blocks communication.
-- **SecureEnclave**: protected memory pages with shadow verification.
-- **Security logging**: coded alerts (`S1`–`S32`) for debugger detection, timing anomalies, memory tampering, RPC MITM, and TLS certificate changes. Critical alerts advise against rebooting to preserve forensic state.
-- **EEPROM hot-swap**: removing the EEPROM triggers emergency mode — admin authentication is disabled, whitelist is ignored, emergency PIN is the only access method. Re-insert the EEPROM to restore full operation.
-- **Removable EEPROM as hardware kill switch**: if a wallet is compromised, remove the EEPROM → admin access disabled immediately → PIN mode only → transfer NFT to a new wallet → re-insert EEPROM → system fully operational with the new owner.
+- **File protection.** Restrict access to the supplied library, configuration, state and backups. Obfuscation does not replace filesystem permissions.
+- **Wallet verification.** The SDK verifies sr25519 signatures. A standard nonce combines `OCU_`, eight random hexadecimal digits and ten timestamp digits. Pending QR sessions expire after 120 seconds.
+- **Signed whitelist.** Entry, schedule, lock and PIN changes take effect after wallet approval. Only GUEST routes registered with `allow_open=true` should accept overrides. Validate access on each request. Clear the host session after an SDK revocation.
+- **Ownership.** Ownership verification binds the collection, token and address to authenticated Matrixchain state. The live check can trigger evidence refresh. A negative quick check alone cannot establish loss.
+- **TLS.** The SDK checks the CA chain and hostname. It obtains signed Matrix RPC pin information from OCU at startup and requests renewed verification on mismatch. The relay uses a separate endpoint.
+- **Memory.** Secure strings, protected buffers, masked PIN state, protected pages and explicit wiping limit exposure. Host copies and memory dumps require separate protection. TrustZone requires a compatible platform and provisioned trusted application; Windows TPM protection requires the matching local broker.
+- **Security logging.** Integrity events can revoke all sessions. A delegation that expires invalidates the associated guest sessions. A network outage alone does not establish tampering.
+- **EEPROM.** A missing token prevents normal ownership verification. A missing chip (zero or an invalid read) pauses identity-dependent ownership synchronization and revokes active sessions. An eligible emergency path can use the previous valid signed policy. The worker checks identity before collection and again before committing evidence; it retains compatible verified progress and revalidates connectivity when the chip returns. A stable replacement retires the old assignment and requires online commissioning. Physically protect the chip.
 
 ---
 
 ## Multi-Zone Offline Access (integrator pattern)
 
-When the server is offline, Core falls back to PIN mode — a single generic PIN for the device. For installations requiring room-level access control offline, an integrator can implement a second authentication layer.
-
-The correct architecture is to register the OCU route **without** a hardware command and bind the relay to the second layer only after Core has verified the identity:
+The signed emergency PIN is device-wide. For room-level restrictions, combine a successful emergency check with a local factor authorized for the requested zone. Register the authentication route without an SDK hardware command. This keeps the relay under the integrator's control until both checks succeed.
 
 ```cpp
-// OCU route — identity verification only, no GPIO bound
+// Register once at startup. Do not bind a relay to this route.
 Core_RegisterRoute("auth", CORE_ROLE_GUEST, "AUTH", nullptr, false);
-// No Core_RegisterCommand() on this route
 
-// Relay is controlled by the integrator layer
-// only after Core has verified the wallet signature
-if (Core_CheckAccess(uuid, "auth"))
-    integrator_fire_relay(); // second factor check here
+// In the offline request handler, use the nonce issued for this route.
+// The host supplies the zone check, JSON parsing and relay functions.
+if (verify_local_factor_for_zone(zone, request)) {
+    CoreResult result = Core_Emergency(nonce, pin, "auth");
+    const bool allowed = result.http_code == 200 &&
+                         json_status_equals(result.json_payload, "verified");
+    Core_ClearThreadBuffers();
+    if (allowed) integrator_fire_relay(zone);
+}
 ```
 
-This way the relay never fires on Core verification alone — it requires both layers to pass:
-
-```text
-Step 1 — Pre-Core layer (integrator-managed)
-    Physical keypad, badge reader, biometric — any mechanism
-    └── if passes → calls Core_Start()
-
-Step 2 — Core OCU (cryptographic gate)
-    sr25519 signature + NFT ownership check
-    └── if passes → Core_CheckAccess() returns true
-
-Step 3 — Relay
-    Only fires if both Step 1 and Step 2 passed
-```
-
-Neither layer alone is sufficient. The pre-Core layer proves physical presence or knowledge. The Core layer proves cryptographic ownership.
+Bind both checks to the same request and zone. Consume a successful authorization once. Clear the host PIN buffer on every exit. For online wallet access, use the wallet login flow instead. A shared emergency PIN cannot identify an individual wallet.
 
 The room PIN or secondary factor distribution is entirely the integrator's responsibility — the Core has no knowledge of it.
 
-> **Note on wallet security and additional layers:** CoreSDK can be used as a standalone access control layer and provides strong cryptographic guarantees by design.
+> **Wallet security and additional layers**
 >
 > OCU KeyStore (the wallet) employs Argon2id key derivation and libsodium encryption to protect private keys. Extracting them from a correctly configured smartphone is non-trivial under normal conditions. However, if the smartphone running the wallet is compromised by malicious software, the following risks apply regardless of the wallet's own protections:
 >
@@ -526,272 +532,117 @@ The room PIN or secondary factor distribution is entirely the integrator's respo
 >
 > A compromised smartphone may therefore expose the private key itself, enabling an attacker to sign from any device silently and indefinitely. Smartphone hygiene is a critical component of the overall security posture, not an optional consideration.
 >
-> For installations where this risk must be mitigated architecturally, two complementary approaches are recommended. The first is the use of an additional pre-Core factor: a PIN or physical interaction required directly on the device running CoreSDK — never transiting the smartphone — ensures that wallet compromise alone is not sufficient to gain access. Since this factor exists only on the CoreSDK device, it cannot be extracted remotely. The second is dedicating a clean smartphone used almost exclusively for OCU authentication, minimising the attack surface exposed to third-party applications and reducing the risk of silent compromise.
->
-> CoreSDK does not prevent integrators from adding such layers before `Core_Start()` is called; the cryptographic guarantees of the Core remain the final gate regardless of what precedes them.
+> A local factor on the controller can limit the impact of a compromised phone. Require it before starting the SDK flow and bind its result to that request. A dedicated, maintained phone can further reduce exposure. The controller and its relay path still need independent protection.
 
 ---
 
 ## Configuration
 
-### `test.cfg` / `config.txt` (`key=value`)
+### Installation and upgrade
 
-```ini
-serial_number=ABC123
-device_key=mysecretkey
-rpc_url=https://rpc.matrix.blockchain.enjin.io
-log_path=access_log.txt
-collection_id=3333
-token_id_override=0
-default_pin=1234
-```
+1. Obtain the platform library and matching `CoreSDK.h` from the authorized distributor. Verify the package before installing it.
+2. Install the supplied library and its links in a protected directory. Link your host against the supplied library. On Windows, deploy the matching TPM service if hardware protection is required. On Linux, deploy the matching signed TA and libteec according to [TA integration](TA/README.md). For a host previously linked to an earlier major release, update the host linkage to `libcoresdk.so.2`.
+3. Give the service account access to the required hardware, CA bundle and writable storage. Keep the library and configuration under installer control.
+4. Set the [storage paths](#storage-configuration-in-the-host-application) before `Core_Init()`. Confirm `Core_GetVersion()` returns `2.0.0`. Wait for readiness through `Core_GetPublicStatus()` before enabling administrator login.
 
-In production, values are injected directly into the binary by `inject_config.py` before flashing.
+For an existing installation, stop the host and back up the full storage directory before replacing the library. Preserve the device identity and storage base path. See [migration and recovery](SECURITY_AND_MIGRATION.md#migration).
+
+### Runtime settings
+
+| Setting | Purpose |
+| --- | --- |
+| `vault_path` | Persistent base directory. The SDK creates the `Data/` subdirectory. |
+| `log_path` | Access log location writable by the service account. |
+| `log_max_bytes`, `log_keep_lines` | Log rotation threshold and retained lines. |
+| `ca_bundle_path` | Readable path to the approved CA certificates. |
+
+Use the device identity and network settings assigned to your installation. Contact the supplier if these need to change.
 
 ---
 
-## Trustless Architecture
+## Trust model and architecture
 
-This is the most important security property of the system.
+CoreSDK starts from the configured Enjin genesis trust anchor or an authenticated verified checkpoint. It checks GRANDPA authority transitions and relay finality, verifies the Matrixchain head against relay state and checks the token account proof against the resulting Matrixchain state root. The RPC supplies evidence. The SDK decides whether that evidence matches the device and wallet.
 
-```text
-NFT on-chain (Enjin Matrix)  ←  source of truth
-    └─ sr25519 signature (wallet)
-          └─ Core verifies locally on the device
-                └─ GPIO relay fires
-```
+The OCU gateway relays wallet messages, handles licensing and supplies manufacturer-signed Matrix RPC certificate information. Its availability affects online access. The host controls the actual relay wiring, cookie handling and enforcement of protected routes.
 
-The OCU Server sits **outside** this chain of trust. Its only role is license verification and payload relay — it never sees the whitelist, never touches the hardware, and cannot authorize access on its own.
+See the [security and migration notes](SECURITY_AND_MIGRATION.md) for recovery requirements and offline limits.
 
 ### What this means in practice
 
-- The OCU Server can be compromised, shut down, or sold — no door opens
-- The producer cannot open a door they did not install
-- A network man-in-the-middle cannot forge a verified access
-- Revoking access means transferring the NFT — no server call needed
-
-The server is a **trusted courier, not a trusted authority**. It can delay or interrupt service (denial of access) but it cannot grant access that the chain has not already authorized.
-
-> **Honest disclaimer:** these properties hold only if the integrator uses the CoreSDK correctly and does not introduce backdoors in the firmware or bypass signature verification. The trustless guarantee is a property of the architecture — it requires correct implementation to be meaningful. Auditing the CoreSDK source and the device firmware is the only way to verify it independently.
+- The first bootstrap can take time. Later synchronizations reuse verified state when available.
+- Online ownership checks run at login. The periodic check runs approximately every 55 minutes while an eligible administrator or authenticated delegated guest session is active, or while an administrator-signed OPEN route remains active. Emergency PIN sessions and ordinary public NONE routes do not by themselves trigger the periodic quick check. The normal proof window is 48 hours. Refresh is scheduled 30 minutes early. Conflicting results or invalid data can trigger an earlier refresh.
+- A verified transfer removes the old owner’s administrative authority. A valid historical ownership witness can preserve signed guest and emergency access, including guest continuity for the historical policy signer on an eligible GUEST route. During sync, the checkpoint signer can qualify as a guest; an explicit delegation in that path must satisfy its schedule.
+- Offline verification establishes a historical state. A disconnected device cannot immediately observe an NFT transfer. Protect the device clock, firmware, local storage and update channel.
 
 ### Comparison with traditional access control systems
 
-| Property | Traditional | OCU |
-|----------|------------|-----|
-| Vendor backdoor | Always present | Impossible by design |
-| Server compromise = door open | Yes | No |
-| Works without internet | PIN only | PIN only |
-| Revocation | Database entry | NFT transfer |
-| Audit trail | Vendor's server | Public blockchain |
-| Trust required | Vendor + server | Chain only |
-
-Enterprise access control systems costing hundreds of thousands of euros cannot offer this property — the vendor always retains a privileged position. OCU removes that position entirely.
+| Property | Server-managed example | OCU CoreSDK 2.0.0 |
+| --- | --- | --- |
+| Administrator authority | Account database | Wallet signature and verified NFT ownership |
+| Delegation | Server access rules | Locally verified signed policy |
+| Offline access | Installation-specific fallback | Eligible guest route with an active signed PIN |
+| Revocation | Database update and propagation | Verified ownership change or newly signed guest policy |
+| Audit trail | Installation-specific | On-chain ownership events and separate device access logs |
+| Operational dependencies | Server, controller and host | Chain verification, gateway availability, controller, clock and host |
 
 ---
 
 ## Provisioning Guide
 
-This is the standard process used to prepare a device for deployment.
+### 1. Prepare the device
 
-### 1. Inject Device Configuration
+Install the supplied library and check the device assignment against the delivery record. Verify the expected token using `Core_GetTokenID()`. Resolve a missing or unexpected token with the supplier before enrollment.
 
-Before flashing, device-specific configuration is injected directly into the compiled CoreSDK binary.
+### 2. Check readiness
 
-The injector replaces the embedded placeholders with production values:
+Confirm that the device clock, CA bundle and storage are available. Monitor `Core_GetPublicStatus()` during initial synchronization. A missing policy alone does not establish that a device is available for enrollment.
 
-```text
-serial_number
-device_key
-rpc_url
-collection_id
-default_pin
-```
+### 3. Enroll the owner
 
-Example:
+The customer installs the OCU Wallet app and generates or imports a wallet. In the example below, the host exposes a temporary claim flow. Verify the new owner with a separate ADMIN login, then sign the initial policy. The host must disable the claim flow after provisioning.
 
-```bash
-python3 inject_config.py \
-  --so libcoresdk.so \
-  --serial SN-ABC123 \
-  --key DEVICE_KEY \
-  --rpc https://rpc.matrix.blockchain.enjin.io \
-  --collection 3333 \
-  --pin 1234 \
-  --backup
-```
+### Optional host-managed enrollment
 
-After injection, the values are automatically obfuscated and the binary is updated in place.
+Use this pattern only if your installation includes an authorized enrollment service. Devices with an assigned owner can proceed directly to administrator login.
 
-### 2. Batch Provisioning
+A NONE route proves control of a signing wallet. It cannot prove entitlement to claim a device. Require an authenticated enrollment state and a one-time claim authorization tied to the device and customer.
 
-For manufacturing runs, multiple device binaries can be generated automatically.
+1. Initialize the SDK successfully. Only an explicitly unclaimed device may expose the temporary claim endpoint. A missing vault or a failed boot is insufficient.
+2. Start a persistent NONE session without a hardware action. After a verified poll, copy the wallet address with `Core_GetAddress(uuid)`. Reject empty results. Clear thread buffers after copying.
+3. Send the authenticated provisioning request with serial, collection, token and the verified wallet address. Enforce single-use claims and handle duplicate requests safely.
+4. Use `Core_Admin_GetNftInfo()` for progress only. Confirm the new owner through a fresh ADMIN login and a signed policy commit. Disable the host's claim endpoint and invalidate its temporary session.
 
-CSV mode:
+#### Handling an enrollment response
 
-```bash
-python3 batch_inject.py \
-  --so libcoresdk.so \
-  --csv ocu_licenses.csv \
-  --rpc https://rpc.matrix.blockchain.enjin.io \
-  --collection 3333 \
-  --pin 1234 \
-  --out ./injected
-```
+The enrollment service determines which claim operations are permitted. Map the following examples to its documented response codes.
 
-API mode:
+- **HTTP 409/403.** Stop the claim, clear the temporary session and request authorized recovery.
+- **HTTP 200/201.** Wait for verified ownership and complete the administrator flow. The SDK writes the policy after a successful signature commit.
+- **Timeout or unknown state.** Keep access disabled and reconcile with the provisioning service before retrying.
 
-```bash
-python3 batch_inject.py \
-  --so libcoresdk.so \
-  --serials serials.txt \
-  --api https://access.on-chain-unlock.net \
-  --token YOUR_API_KEY \
-  --rpc https://rpc.matrix.blockchain.enjin.io \
-  --collection 3333 \
-  --pin 1234 \
-  --out ./injected
-```
-
-In API mode, device keys are retrieved directly from the provisioning server and never stored in CSV files.
-
-### 3. Flash Device
-
-Flash the generated binary to the target hardware.
-
-At boot, CoreSDK loads its configuration directly from the embedded binary.
-
-### Security Notes
-
-Injected values are obfuscated before deployment and do not appear in plaintext through standard binary inspection tools such as `strings`.
-
-Configuration data is embedded directly into the firmware image, reducing deployment complexity and eliminating the need for external configuration files in production environments.
-
-### 2. Create collection (once per product line)
-
-Create a collection on Enjin Matrixchain using the Enjin Platform or the console explorer. The collection ID is shared across all devices of the same product line.
-
-- **Platform UI (no code):** Quick Start Guide
-- **GraphQL API:** Creating Tokens
-- **Low-level extrinsic:** MultiToken Pallet
-- **Console Explorer:** `console.enjin.io`
-
-To create an NFT (supply = 1), set the mint parameters so that the token supply collapses to 1.
-
-### 3. Mint token (one per device)
-
-Mint one token per device using the Wallet Daemon. The daemon signs and broadcasts the mint transaction automatically.
-
-```json
-{
-  "node": "wss://rpc.matrix.blockchain.enjin.io:443",
-  "api": "https://platform.enjin.io:443/graphql"
-}
-```
-
-The daemon wallet holds the producer's key and signs mint + transfer transactions. Keep the seed phrase secure.
-
-### 4. Configure the provisioning server
-
-Set up the producer's provisioning endpoint (`POST /provision`) backed by the Wallet Daemon. The server receives `{ serial, collection_id, token_id, owner_address }` from the device, queries on-chain state independently via RPC, and mints or transfers the NFT accordingly.
-
-How the device authenticates the provisioning request is an implementation choice left to the producer — serial + key, a shared secret, a one-time token, or any other mechanism that fits the deployment model. The Core does not enforce a specific authentication scheme for this step.
-
-### 5. Customer receives kit
-
-The customer installs the OCU Wallet app and generates or imports a wallet. On first boot the device registers a temporary `/claim` route, the customer scans the QR, and the provisioning server handles the rest automatically. From the moment NFT ownership settles on-chain, `Core_Poll()` verifies the wallet as `ADMIN` and the `/claim` route is permanently removed.
-
-### 6. FuelTank (optional — subsidize transfer fees)
-
-To cover ENJ transaction fees for the customer during token transfer, set up a FuelTank with a `WhitelistedCollections` rule for your collection ID. This way the producer pays the fees and the customer receives the NFT without needing ENJ.
-
-- **FuelTank guide:** Using Fuel Tanks
-- **FuelTank pallet:** Fuel Tank Pallet
-- **Require Token rule:** subsidize only if the user holds a specific NFT — useful for future feature unlocks
-
-### Zero-touch provisioning (example flow)
-
-This is one possible fully automated provisioning flow that requires no out-of-band communication between producer and customer. Each integrator can implement their own variant.
-
-The key insight is that a `CORE_ROLE_NONE` route logs the signing wallet address even without an NFT — it just lets anyone in and records who signed. This can be used to capture the future admin's address automatically.
-
-```text
-Device (first boot, no vault)
-  │
-  ├─ registers temporary NONE route: /claim
-  │
-  │   Customer opens wallet app, scans /claim QR
-  │   Signs nonce → Core_Poll() logs address (NONE_ACCESS)
-  │
-  ├─ calls Core_GetAddress(uuid) → owner_address
-  ├─ calls producer server: POST /provision
-  │     { serial, collection_id, token_id, owner_address }
-  │
-  │   Producer server (Wallet Daemon)
-  │   └─ queries on-chain state independently via RPC
-  │   └─ three-way decision (see below)
-  │
-  ├─ firmware polls Core_Admin_GetNftInfo() until owner settled
-  ├─ vault is written (Admin Active)
-  └─ /claim route removed — provisioning complete
-```
-
-#### Server-side decision logic
-
-When the device hits `POST /provision` with `{ serial, collection_id, token_id, owner_address }`, the producer's server independently queries the on-chain state via its own RPC connection before acting — it does not trust the device's reported state.
-
-```text
-                        [ POST /provision ]
-                        { serial, token_id, owner_address }
-                                 │
-                    Server queries on-chain state via RPC
-                                 │
-       ┌─────────────────────────┼─────────────────────────┐
-       ▼                         ▼                         ▼
-  [ STATE A ]               [ STATE B ]               [ STATE C ]
- Not yet minted         Owned by manufacturer      Already claimed
-       │                         │                         │
- MINT to user            TRANSFER to user          REJECT (409)
-       │                         │                         │
-       ▼                         ▼                         ▼
- HTTP 201 Created           HTTP 200 OK            HTTP 409 Conflict
-```
-
-**State A — Not yet minted**  
-The token does not exist on-chain. The server mints directly to `owner_address`.
-
-**State B — Pre-minted, held by manufacturer**  
-The NFT exists but is still in the manufacturer's treasury wallet. The server transfers it directly to `owner_address`.
-
-**State C — Already owned by a third party**  
-The NFT is owned by a wallet that is neither the manufacturer nor the claiming user. This indicates the device is already provisioned or an attacker is attempting a replay. The server rejects immediately.
-
-#### Firmware reaction matrix
-
-While the server processes States A or B, the firmware handles the HTTP responses as follows:
-
-- **On HTTP 409/403 (State C):** the firmware aborts the sequence, purges the temporary `/claim` session, triggers a local hardware error state, and keeps the device unprovisioned
-- **On HTTP 200/201 (States A or B):** the firmware enters a secure polling loop using `Core_Admin_GetNftInfo()`. Once NFT ownership has settled on-chain to `owner_address`, it writes the vault and permanently removes the `/claim` route
-
-#### Implementation sketch in `main_with_sdk.cpp`
+#### Host integration example
 
 ```cpp
-// Only register /claim if no vault exists yet
-if (!Core_Init()) {
-    Core_RegisterRoute("claim", CORE_ROLE_NONE, "CLAIM DEVICE", nullptr, false);
-    // ... start server, wait for NONE_ACCESS log entry ...
-    // ... POST /provision to producer server ...
-    // ... on 409: abort and signal error ...
-    // ... on 200/201: poll GetNftInfo until minted == true, then write vault and restart ...
+// Host-provided enrollment and error handling are illustrative.
+if (!Core_Init()) return EXIT_FAILURE;
+if (manufacturer_enrollment_authorized()) {
+    if (!Core_RegisterRoute("claim", CORE_ROLE_NONE, "CLAIM DEVICE",
+                            "/claim/complete", false)) {
+        Core_Shutdown();
+        return EXIT_FAILURE;
+    }
+    // Never bind a relay to this route. Check enrollment on every request.
+    // After a verified poll, resolve the persistent UUID on the server.
+    // Close the endpoint and invalidate the claim session on completion.
 }
 ```
-
-The `/claim` route exists only during the provisioning window. Once the vault is written and the NFT is on-chain, the device reboots into normal operation with `ADMIN` authentication active. The route is never registered again.
-
-> **Note:** this is a reference design, not a mandatory pattern. The producer server endpoint, the polling strategy, the claim window duration, and the hardware error signaling are all implementation choices left to the integrator.
 
 ---
 
 ## Resources
+
+See the [Linux ARM64 hardening guide](SECURITY_BEST_PRACTICES.md), [technical security notes](SECURITY_AND_MIGRATION.md), [release checklist](SECURITY.md) and [third-party notices](THIRD_PARTY_NOTICES.txt).
 
 | Resource | URL |
 |----------|-----|
@@ -810,22 +661,23 @@ The `/claim` route exists only during the provisioning window. Once the vault is
 
 ## Audit Trail
 
-OCU produces two distinct and independent audit trails.
+Ownership changes and local access decisions have separate audit trails.
 
-### On-chain audit trail (immutable)
+### On-chain audit trail (ownership)
 
-NFT ownership events — mint, transfer, revocation — are recorded on Enjin Matrixchain. Public, immutable, and verifiable by anyone without trusting the device or the vendor. This is the cryptographic proof of who owns the access right at any given time.
+Enjin Matrixchain records NFT mint and transfer events. These establish ownership history. The signed guest policy, PIN attempts and physical access events stay outside that history.
 
 ### Local access log (owner-controlled)
 
-Physical access events — who entered, when, and with which role — are logged locally on the device. This log is under the control of the device owner, subject to their retention policy and applicable GDPR obligations. It is not transmitted anywhere by the Core.
+The device records authorization decisions under the owner’s retention policy. Restrict access to logs and backups. An authorization event alone cannot establish that a door physically opened or a person entered.
 
 ### Access log format
 
 ```text
-[2026-05-16 12:34:56] PID: relay | Addr: efXxxx...xYYY | Status: SUCCESS | TYPE: ADMIN
-[2026-05-16 12:35:10] PID: relay | Addr: efXxxx...xZZZ | Status: SUCCESS | TYPE: GUEST
-[2026-05-16 12:36:00] PID: relay | Addr: efXxxx...xWWW | Status: SUCCESS | TYPE: NONE_ACCESS
+[2026-05-16 12:34:56] PID: relay | Addr: efXxxx...xxYYYY | Status: SUCCESS | TYPE: ADMIN
+[2026-05-16 12:35:10] PID: relay | Addr: efXxxx...xxZZZZ | Status: SUCCESS | TYPE: GUEST
+[2026-05-16 12:36:00] PID: relay | Addr: efXxxx...xxWWWW | Status: SUCCESS | TYPE: NONE_ACCESS
+[2026-05-16 12:40:00] PID: relay | Addr: LOCAL_USER | Status: SUCCESS | TYPE: EMERGENCY_PIN
 ```
 
-Types: `ADMIN`, `GUEST`, `NONE_ACCESS`, `EMERGENCY_PIN`.
+Access types include `ADMIN`, `GUEST`, `NONE_ACCESS` and `EMERGENCY_PIN`. Operational events also cover synchronization, policy commits, runtime integrity, hardware enrollment/recovery, identity changes and storage failures. `GRANDPA_IDENTITY_UNAVAILABLE` and `GRANDPA_IDENTITY_RESTORED` report identity-dependent worker suspension and resumption; neither is an authorization result. The PDF contains the full logger reference and response guidance. Security codes and native/API status strings are distinct; interpret Status and TYPE together.

@@ -215,15 +215,16 @@ int main() {
     // Core_RegisterCommand("entrance", 20, 1500);  // ⚠ adapt pin
     //
     // To open/close the route at runtime from the admin panel:
-    //   POST /api/admin/route/open  { "pid": "relay", "open": true,  "valid_until": <ts> }  ← GUEST→NONE
-    //   POST /api/admin/route/open  { "pid": "relay", "open": false, "valid_until": 0    }  ← NONE→GUEST
+    //   POST /api/admin/route/mode  { "pid": "relay", "mode": 1,  "valid_until": <ts> }  ← GUEST→NONE
+    //   POST /api/admin/route/mode  { "pid": "relay", "mode": 0, "valid_until": 0    }  ← NONE→GUEST
 
     // =========================================================================
     // STEP 4 — HTTP SERVER
     // =========================================================================
     AuthServer::Config cfg;
     cfg.port    = 8080;
-    cfg.use_ssl = false;
+    cfg.use_ssl = false; // Local HTTP demo. Use HTTPS for real credentials.
+    // cfg.secure_proxy_cookie = true; // HTTPS terminated by trusted proxy
     // cfg.cert_path = "./certs/server.crt";  // uncomment for HTTPS
     // cfg.key_path  = "./certs/server.key";
 
@@ -291,13 +292,15 @@ int main() {
     // =========================================================================
     std::cout << "-------------------------------------\n"
               << "CoreSDK v" << Core_GetVersion() << "\n"
-              << "TokenID:  " << Core_GetTokenID()  << "\n"
+              << "Status:   GET /api/status\n"
               << "PORT:     " << cfg.port            << "\n"
               << "SSL:      " << (cfg.use_ssl ? "YES" : "NO") << "\n"
               << "-------------------------------------\n";
 
     AuthServer server(cfg);
-    server.start(); // blocking — process stays here until terminated
+    server.start();
+    server.stop();
+    Core_Shutdown();
 
 #ifdef _WIN32
     WSACleanup();

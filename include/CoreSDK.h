@@ -1,124 +1,12 @@
 /**
- * CoreSDK.h  —  On-Chain Unlock · Core Library  v1.3.6
- * -------------------------------------------------------
- * Single public header. The integrator includes only this file.
- * All internals (Logic, Storage, SecureVault, Hardware, SessionManager)
- * remain hidden inside the .so / .dll.
- *
- * extern "C" interface — stable ABI: compatible with any C++ compiler
- * and with Python / Go / Rust / NFC bridge bindings.
- *
- * MANDATORY LIFECYCLE:
- *   1. Core_Configure()        — hardware callbacks (GPIO, EEPROM)
- *   2. Core_ConfigureStorage() — file paths, RPC URL, runtime params
- *   3. Core_Init()             — load config, EEPROM token ID, encrypted whitelist
- *   4. Core_RegisterRoute()    — declare each access point (pid, role, title)
- *   5. Core_RegisterCommand()  — bind GPIO relay to a route (optional)
- *   6. ... API calls ...
- *   7. Core_Shutdown()         — flush log, cleanup
- *
- * RESPONSE BUFFERS:
- *   CoreResult.json_payload points to internal static buffers (one dedicated
- *   slot per function, internally mutex-protected). Valid until the next call
- *   to the SAME function. Copy the payload if you need it beyond the current
- *   response.
- *
- * AUTHENTICATION MODEL:
- *   Wallet (Flutter/Rust) signs the nonce with sr25519.
- *   Core_Poll() verifies the signature, then checks NFT ownership on the
- *   Enjin Matrix blockchain (MultiTokens pallet, HTTPS RPC).
- *   Three access roles:
- *     ADMIN — NFT token owner only
- *     GUEST — addresses in the encrypted whitelist
- *     NONE  — anyone with a wallet (trace only, no whitelist check)
- *
- * SID PAYLOAD FORMAT:
- *   "ocu:[TT][22-char nonce][hex(deviceLabel|routeTitle)]"
- *   TT (2 hex): 00=GUEST 01=GUEST+redirect 02=ADMIN 03=ADMIN+redirect 04=NONE
- *   Same payload used for QR image, NFC NDEF record, and DeepLink.
- *
- * WHAT'S NEW IN v1.3.6:
- * - Security: Upgraded emergency PIN verification with mbedTLS, 5000-iteration key stretching, Serial Number salting, and RAM auto-zeroization.
- * - Optimization: Consolidated system config parameters (vault_path, log_max_bytes, log_keep_lines) across config files (config.txt, test.cfg) and runtime settings.
- * - Fix: Resolved frontend routing issue where overwritten routes reverted to defaults upon device reboot.
- * - BREAKING CHANGE: Existing emergency PINs must be regenerated to support the new 5000-iteration salted hash mechanism.
- * 
- *  WHAT'S NEW IN v1.3.5: 
- *  - Optimization: reduced logging frequency for specific security events to prevent log file bloat
- * 
- *  WHAT'S NEW IN v1.3.4: 
- *  - Fix: rpc offline state handling and minor fixes
- * 
- *  WHAT'S NEW IN v1.3.3: 
- *  - Security improvements: general hardening of the core security architecture
- * 
- *  WHAT'S NEW IN v1.3.2: 
- *  - Thread & buffer optimization: internal thread management and memory buffers enhanced for maximum stability under heavy load
- *  
- *  WHAT'S NEW IN v1.3.1: 
- *  - RPC cert cross-check: server-signed cert hash (ECDSA P-256) verified * against direct RPC connection at every session start 
- *  - Auto-recovery: device resolves cert changes without reboot via poll probe
- *  - Security codes updated: S21 = cross-check failed, S22 = signature invalid
- *  - Core_GetOwnershipStatus: public endpoint for admin ownership flag
- * 
- *    NOTE (v1.3.1): The RPC URL must be https://rpc.matrix.blockchain.enjin.io
- *    Cert cross-check requires the device and the OCU gateway to use the same
- *    RPC endpoint. Do not change this value.
- * 
- * WHITELIST MODEL (v1.3.0):
- *   All whitelist modifications (add, remove, route locks) are staged in a
- *   provisional copy. Changes become active ONLY after the admin signs the
- *   full list with their wallet (sr25519 over a geometric nonce).
- *   The signed whitelist is stored in an encrypted vault (AES-256-CBC).
- *   Core_Admin_DiscardChanges() reverts the provisional copy to the active one.
- *
- * WHAT'S NEW IN v1.3.0:
- *   - Signed whitelist: all changes staged, activated only after wallet signature
- *   - Core_Admin_SaveWhitelist: starts ocu:10 signing session
- *   - Core_Admin_IsWhitelistDirty: provisional != active?
- *   - Core_Admin_DiscardChanges: revert provisional to active
- *   - SecureEnclave: mprotect'd memory pages with shadow verification
- *   - TLS certificate pinning on RPC endpoint (TOFU)
- *   - RPC verification: state_queryStorageAt with CID/TID cross-check
- *   - Post-injection XOR obfuscation of config strings
- *   - Security alerts: S1-S32 coded events (debugger, tamper, MITM)
- *   - Route mode changes staged (Sign & Save required)
- *   - admin_ownership_lost flag in security status
- *
- * Changes v1.2.3:
- *   - StartSession: EEPROM check (tokenId==0) moved before the server call —
- *     returns "eeprom_missing" + emergency flag without contacting the gateway
- *   - PollSession: EEPROM check now takes priority over server status,
- *     so a missing EEPROM is detected even when the server is online
- * WHAT'S NEW IN v1.2.2:
- *   - Core_Poll: log labels ADMIN/GUEST instead of ADMIN_NFT/GUEST_NFT
- *   - Core_Poll: rejection events logged (invalid_signature,
- *     nft_rejected, guest_blocked_no_list)
- *   - ValidateAccess: whitelisted addresses no longer added to pending
- *     on ADMIN route rejection
- *   - getAuthorizedSession: log role reflects actual user role
- *     (actualRole) not minimum required by route
- *
- * WHAT'S NEW IN v1.2.1:
- *   - Core_Emergency: emergency PIN now activates when EEPROM is missing
- *     (token_id == 0), regardless of server reachability
- *   - ValidateAccess: NONE route now detects real role (ADMIN/GUEST/NONE),
- *     adds unknown addresses to pending list only
- *   - Core_GetAddress: returns wallet address associated with a UUID session
- *
- * WHAT'S NEW IN v1.2.0:
- *   - WhitelistEntry: name (max 20 chars), valid_from/valid_to, recurring schedule
- *   - NONE route: open access with wallet trace logging
- *   - Core_RegisterRoute: allow_open flag for runtime GUEST→NONE toggle
- *   - Core_SetRouteOpen: timed open door with automatic revert
- *   - Core_Admin_GetNftInfo: token existence + owner lookup (no auth required)
- *   - Core_Admin_GetDeviceLabel / SetDeviceLabel: persistent device name
- *   - SID label now encodes "deviceLabel|routeTitle" for wallet display
- *   - AES vault: random IV per write (from /dev/urandom), no fixed IV
- *   - Emergency PIN lockout capped at 240 min; reset by correct PIN or ADMIN auth
+ * OCU CoreSDK 2.0.0 | Public API
+ * Outgoing HTTPS uses libcurl and mbed TLS. Use Core_GetPublicStatus for
+ * readiness, Core_StartWeb for separate session output and Core_CheckAccess
+ * on protected requests. The emergency PIN requires a signed policy.
+ * See README.md and SECURITY.md for storage and buffer lifetime rules.
  */
-
 #pragma once
+#define CORESDK_VERSION_STRING "2.0.0"
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -138,6 +26,9 @@
   #endif
 #endif
 
+#if defined(__GNUC__) && !defined(_WIN32)
+#pragma GCC visibility push(default)
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -183,10 +74,10 @@ typedef struct {
     const char* device_key;        /* OCU license / vault root encryption key         */
     const char* rpc_url;           /* Enjin Matrix RPC endpoint URL                   */
     uint32_t    collection_id;     /* NFT governance collection ID (0 = default)      */
-    const char* default_pin;       /* Factory recovery PIN (hashed with serial_number)*/
+    const char* default_pin;       /* Reserved for ABI compatibility; ignored. */
 
     /* --- VECTOR 2: RUNTIME CONFIG (test.cfg in DEV / config.txt in PROD or Code) --- */
-    const char* vault_path;        /* Path to Vault File (e.g. "") */
+    const char* vault_path;        /* Base directory for Data/ */
     const char* log_path;          /* Path to access log file (e.g. "access_log.txt") */
     uint32_t    log_max_bytes;     /* Log rotation threshold (0 = use default 10MB)   */
     int         log_keep_lines;    /* Lines to keep after rotation (0 = default 2000) */
@@ -232,11 +123,11 @@ void Core_ConfigureStorage(const CoreStorageConfig* cfg);
  * Core_Init — full system initialization.
  *   - Resolves configuration (see priority order above)
  *   - Reads TokenID from EEPROM or override
- *   - Decrypts and loads whitelist (vault.enc + whitelist.enc)
+ *   - Decrypts and loads whitelist (vault.enc + vault.checkpoint)
  *   - Initializes SessionManager
  * Returns false on critical error (check stderr).
  *
- * NOTE: vault.enc and whitelist.enc are managed exclusively by the Core.
+ * NOTE: the Data directory and its checkpoints are managed exclusively by the Core.
  *       Do not create or modify a plaintext whitelist.txt.
  */
 bool Core_Init(void);
@@ -376,15 +267,15 @@ CoreResult Core_SetRouteMode(const char* uuid,
  * Core_Start — begins an authentication session.
  *
  * pid:         PID of the requested route.
- * cookie_uuid: Value of the "session_uuid" cookie. Pass "" for a new session.
+ * cookie_uuid: Internal session UUID. Pass "" for a new session.
  *
  * JSON response:
  * {
- *   "status":       "online" | "offline" | "eeprom_missing",
+ *   "status":       "online" | "offline" | "eeprom_missing" | "proof_unavailable_or_block_not_new",
  *   "sid":          "<session_id>",   ← CANONICAL PAYLOAD for NFC/QR/DeepLink
  *   "nonce":        "<nonce>",        ← sid alias, used internally
  *   "admin_locked": true | false,
- *   "session_uuid": "<uuid>"          ← set as HttpOnly cookie
+ *   "session_uuid": "<uuid>"          ← keep on the server
  * }
  *
  * THE SID IS THE UNIVERSAL PAYLOAD:
@@ -419,27 +310,9 @@ CoreResult Core_GetSessionPayload(const char* nonce);
  * pid:   Route PID.
  * nonce: Nonce received from Core_Start.
  *
- * JSON response:
- * {
- *   "status": "waiting" | "verified" | "nft_rejected" |
- *             "guest_blocked_no_list" | "offline" |
- *             "locked" | "expired" | "eeprom_missing",
- *
- *   // Only if "verified":
- *   "target_url": "<url>",   → post-auth redirect (if configured)
- *   "role":       "admin" | "guest" | "none",
- *
- *   // Only if "locked":
- *   "remaining":  <seconds>
- * }
- *
- * When status == "verified", the Core has already:
- *   - verified the cryptographic signature
- *   - checked NFT ownership on-chain
- *   - verified the whitelist (if GUEST)
- *   - fired the hardware relay (if configured via Core_RegisterCommand)
- *   - written the access log
- * The server only needs to read "target_url" (if present) and reply.
+ * Only "verified" grants access. Treat pending states as unauthenticated.
+ * Read role and optional target_url on success. Use Core_GetAddress for a
+ * persistent session. Do not rely on an address field in the poll payload.
  */
 CoreResult Core_Poll(const char* pid, const char* nonce);
 
@@ -447,18 +320,13 @@ CoreResult Core_Poll(const char* pid, const char* nonce);
  * Core_Emergency — offline access via local PIN.
  * Available ONLY when the gateway server is unreachable.
  *
- * JSON response:
- * {
- *   "status":     "verified" | "denied" | "locked" | "conflict",
- *   "remaining":  <seconds>    (only if locked),
- *   "target_url": "<url>"      (only if verified + redirect configured)
- * }
- * "conflict" = server is online, emergency access not permitted.
- * The hardware relay is fired internally — not returned in the response.
+ * Requires a GUEST route and an active signed PIN. Successful verification
+ * runs the configured action. invalid_pin (401), pin_locked (429, remaining
+ * in seconds), conflict (409) and pin_storage_error (500/507) deny access.
  */
 CoreResult Core_Emergency(const char* nonce, const char* pin, const char* pid);
 
-/** Core_Logout — invalidates the session associated with the UUID cookie. */
+/** Core_Logout — invalidates the session associated with the internal UUID. */
 void Core_Logout(const char* uuid);
 
 
@@ -483,7 +351,7 @@ CoreResult Core_Admin_ApproveAddress(const char* uuid, const char* address, cons
  * Core_Admin_AddAddress — adds an address directly to the whitelist,
  * bypassing the pending list (manual injection from the admin panel).
  *
- * uuid:       admin "session_uuid" cookie.
+ * uuid:       internal administrator session UUID.
  * address:    address to add (must start with "ef", min 20 chars).
  * name:       display name, max 20 chars. NULL = no name.
  * valid_from: Unix timestamp start of validity. 0 = no limit.
@@ -548,26 +416,40 @@ CoreResult Core_Admin_GetNftInfo(void);
 CoreResult Core_Admin_RemoveAddress(const char* uuid, const char* address);
 
 /**
- * Updates the emergency PIN (minimum 4 digits).
- * The PIN is hashed with the serial number before storage.
- * JSON: { "status": "ok" | "forbidden" | "pin_too_short" }
+ * Stages the emergency PIN (minimum 4 characters).
+ * An opaque backend reference is included in the next signed whitelist; the PIN is not active
+ * until Core_Admin_SaveWhitelist and its wallet signature succeed.
+ * JSON: { "status": "staged" | "forbidden" | "pin_too_short" }
  */
 CoreResult Core_Admin_UpdatePin(const char* uuid, const char* new_pin);
 
+/** Stage an online owner-authorized backend change. Confirm through the
+ * existing signed whitelist commit, or cancel with Core_Admin_DiscardChanges.
+ * Enable requires a new PIN. Disable clears it unless a new one is staged. */
+CoreResult Core_Admin_EnableHardwareSecurity(const char* uuid);
+CoreResult Core_Admin_DisableHardwareSecurity(const char* uuid);
+// Destructive orphan recovery. Verified online owner only. Check returned restart status.
+CoreResult Core_Admin_RecoverHardwareSecurity(const char* uuid);
+// Legacy Windows-only entry point.
+CoreResult Core_Admin_RecoverTPM(const char* uuid);
+
 /**
  * Core_Admin_GetSecurityStatus — system security overview.
+ * Selected fields only. See HTTP_API.md for backend and recovery details.
+ * audit_write_error (bool) and audit_write_failures (integer) report local audit failures.
  *
  * JSON response:
  * {
  *   "status":               "ok" | "forbidden",
- *   "is_custom_pin":        bool,    — true if PIN was changed from factory default
+ *   "is_custom_pin":        bool,    — true if a signed emergency PIN is active
  *   "server_online":        bool,    — gateway reachability
  *   "token_id":             uint32,  — current NFT token ID (0 = EEPROM missing)
  *   "collection_id":        uint32,  — configured collection
  *   "serial_number":        string,  — device serial
- *   "failed_pin_attempts":  int,     — consecutive wrong PIN attempts
+ *   "failed_pin_attempts":  int,     — persistent failed attempts
+ *   "pin_lockout_remaining": int,    — seconds left
  *   "admin_ownership_lost": bool     — the wallet that signed the whitelist
- *                                      no longer owns the NFT. If true and
+ *                                      has changed or could not be verified at commit. If true and
  *                                      the admin did not transfer the token,
  *                                      the device may have been compromised.
  * }
@@ -585,10 +467,9 @@ CoreResult Core_Admin_GetSecurityStatus(const char* uuid);
  *
  * JSON response:
  * {
- *   "status":       "online" | "offline" | "eeprom_missing",
+ *   "status":       "online" | "offline" | "eeprom_missing" | "proof_unavailable_or_block_not_new",
  *   "sid":          "<ocu:10...>",
- *   "nonce":        "<geometric_nonce>",
- *   "session_uuid": "<uuid>"
+ *   "nonce":        "<geometric_nonce>"
  * }
  */
 CoreResult Core_Admin_SaveWhitelist(const char* uuid, const char* pid);
@@ -635,14 +516,15 @@ CoreResult Core_Admin_Reboot(const char* uuid);
  * ========================================================================= */
 
 /**
- * Core_GetRole — returns the role associated with a UUID cookie.
+ * Core_GetRole — returns the role associated with a internal UUID.
  *
- * uuid: value of the browser "session_uuid" cookie.
+ * uuid: internal SDK session UUID.
  *
  * Returns:
  *   CORE_ROLE_ADMIN  → active and valid admin session
  *   CORE_ROLE_GUEST  → active and valid guest session
- *   CORE_ROLE_NONE   → session absent, expired or not authenticated
+ *   CORE_ROLE_NONE   → active open-route session
+ *   CORE_ROLE_UNKNOWN → session absent, expired or not authenticated
  *
  * Typical use in SecureApi (protected route wrapper):
  *   CoreRole role = Core_GetRole(uuid);
@@ -656,13 +538,13 @@ CoreRole Core_GetRole(const char* uuid);
 /**
  * Core_CheckAccess — checks whether a UUID has access to a route.
  *
- * uuid: value of the "session_uuid" cookie.
+ * uuid: internal SDK session UUID.
  * pid:  PID of the route to check.
  *
  * Returns true if the session role satisfies the route requirement:
  *   ADMIN required → ADMIN sessions only
  *   GUEST required → GUEST or ADMIN sessions
- *   NONE  required → always true
+ *   NONE  required → requires a recognized session
  *
  * More compact alternative to Core_GetRole() for binary checks.
  * Returns false if the session does not exist or the route is not registered.
@@ -679,7 +561,7 @@ const char* Core_GetAddress(const char* uuid);
  * SECTION 7 — DIAGNOSTICS
  * ========================================================================= */
 
-/** SDK version string (static, e.g. "1.2.0"). */
+/** SDK version string (static, "2.0.0"). */
 const char* Core_GetVersion(void);
 
 /** true if the OCU gateway is reachable. */
@@ -698,11 +580,23 @@ uint32_t Core_GetTokenID(void);
  * }
  */
 CoreResult Core_GetOwnershipStatus(void);
+/* Same public JSON as Core_GetOwnershipStatus. Copy before the next
+ * call to either function on this thread. See README.md. */
+CoreResult Core_GetPublicStatus(void);
+#define CORE_COOKIE_BYTES 128u
+/* Separate output. Use a distinct writable buffer and erase after mapping the internal UUID. */
+CoreResult Core_StartWeb(const char* pid,const char* uuid,char* cookieOut,uint32_t capacity);
+/* Wipe all result buffers owned by this thread. Invalidates json_payload
+ * and Core_GetAddress pointers on this thread. Call after copying results. */
+void Core_ClearThreadBuffers(void);
 /**
  * Call from the main loop every ~100ms.
- * Handles the physical factory reset button (≥10s hold = reset + reboot).
+ * Requires reset_gpio and a hardware gpio_read callback. Handles the physical factory reset button (≥10s hold = reset + reboot).
  */
 void Core_HandleHardwareReset(void);
 #ifdef __cplusplus
 } /* extern "C" */
+#endif
+#if defined(__GNUC__) && !defined(_WIN32)
+#pragma GCC visibility pop
 #endif

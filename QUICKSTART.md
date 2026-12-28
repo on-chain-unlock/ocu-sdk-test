@@ -1,251 +1,125 @@
-# OCU CoreSDK — Quick Start Guide
+# OCU CoreSDK 2.0.0 — Quick Start
 
-Get a working access point in 15 minutes. This guide covers the minimum steps from zero to a functional door lock with NFT authentication.
+Run the reference application on Windows x64 or Linux ARM64 and authenticate with an Enjin Matrixchain NFT. Allow additional time for the first blockchain synchronization.
 
----
+## 1. Requirements
 
-## Prerequisites
+- CoreSDK 2.0.0 binary, matching public header and reference application.
+- CMake and a C++17 compiler (MSVC on Windows or an ARM64 toolchain on Linux).
+- An Enjin Matrixchain NFT and the OCU KeyStore wallet.
+- Internet access for the initial synchronization.
 
-| What | Why |
-|------|-----|
-| CoreSDK binary (`.so` or `.dll`) | The access control engine |
-| Enjin Matrixchain NFT | Your authentication token — [mint one here](https://docs.enjin.io/docs/minting-a-token) |
-| OCU KeyStore app | Wallet for signing — download from [on-chain-unlock.net](https://on-chain-unlock.net) |
-| A device | Raspberry Pi 4, any ARM64 SBC, or Windows PC for development |
+## 2. Configure the example
 
----
-
-## Step 1 — Get the example project
+Clone the project:
 
 ```bash
-git clone https://github.com/on-chain-unlock/ocu-sdk-test
+git clone https://github.com/on-chain-unlock/ocu-sdk-test.git
 cd ocu-sdk-test
 ```
 
----
+This demo uses test-mode builds on both Windows x64 and Linux ARM64. Release selects compiler optimization. The demo binaries remain in test mode. Never deploy them to a live controller. See [Windows service](TPM.md) and [ARM64 trusted application](OP-TEE.md).
 
-## Step 2 — Configure
+Copy `test.cfg.example` to `test.cfg` and edit the two IDs before configuring CMake. The public demo identity is already embedded. Never enter production credentials.
 
-Create `test.cfg` in the build output directory:
+The default build copies the configuration from the repository root to the executable directory.
 
 ```ini
 rpc_url=https://rpc.matrix.blockchain.enjin.io
 collection_id=3333
 token_id_override=333
-default_pin=1234
 log_path=access_log.txt
 ca_bundle_path=certs/cacert.pem
 ```
 
-Replace `collection_id` and `token_id_override` with your NFT's values. Find them on [console.enjin.io](https://console.enjin.io). Serial number and device key are optional in test mode — the SDK uses built-in test credentials. The `ca_bundle_path` is required for HTTPS communication.
+Replace the collection and token IDs with your NFT's values. On real production hardware, the Token ID comes from the EEPROM.
 
----
+There is no default emergency PIN in 2.0.0.
 
-## Step 3 — Build
+## 3. Build and launch
 
-### Windows (development)
+The server listens on all IPv4 interfaces on TCP port 8080. Use a private test network and firewall. HTTP is for isolated testing only.
 
-```powershell
-cd ocu-sdk-test
-mkdir build && cd build
-cmake ..
-cmake --build . --config Release
-```
+From the repository root:
 
-### Linux ARM64 (production)
-
-```bash
-cd ocu-sdk-test
-mkdir build && cd build
-cmake ..
-make -j$(nproc)
-```
-
----
-
-## Step 4 — Run
-
-### Windows
+### Windows x64 (PowerShell)
 
 ```powershell
-.\Release\ocu_example.exe
+cmake -S . -B build -A x64
+cmake --build build --config Release
+cd build\Release
+.\ocu_example.exe
 ```
 
-### Linux ARM64
+### Linux ARM64 (Bash, on the target)
 
 ```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+cd build
 ./ocu_example
 ```
 
-You should see:
+The default CMake build copies the Linux runtime as `libcoresdk.so.2` beside the executable. Check that the application reports SDK version 2.0.0. Do not mix incompatible versions of the public header and binary.
 
-```
-[CORE] SDK v1.3.0 initialized. SN=MY-DEVICE-001 TokenID=333
--------------------------------------
-CoreSDK v1.3.0
-TokenID:  333
-PORT:     8080
--------------------------------------
-[SERVER] Running on port 8080 (HTTP)
-```
+## 4. Wait for synchronization
 
-Open `http://localhost:8080/relay` in a browser. You'll see the login page.
+Open [http://localhost:8080/accesses](http://localhost:8080/accesses).
 
----
+The first startup verifies GRANDPA finality and Matrixchain ownership evidence. It may take several minutes or longer, depending on the network and available historical RPC data. **Keep the application running and wait until synchronization completes before attempting administrator authentication.**
 
-## Step 5 — Authenticate
+Check the login screen or [http://localhost:8080/api/status](http://localhost:8080/api/status):
 
-1. Open **OCU KeyStore** on your phone
-2. Scan the QR code on the login page
-3. Sign with the wallet that owns the NFT
-4. The page shows **VERIFIED** — access granted
+- `sync_in_progress: true` — synchronization is running.
+- `sync_retry: true` — the SDK will retry; check connectivity if it persists.
+- `in_sync: true` and `server_online: true` — the normal online login path is ready, subject to SDK authorization.
 
----
+The SDK saves verified progress under the configured `Data/` directory. Subsequent startups normally reuse compatible checkpoints. Do not delete these files to force a retry. Being online does not necessarily mean synchronization has completed.
 
-## What just happened
+## 5. Sign in and configure access
 
-```
-Your phone (KeyStore)
-  └── signed the nonce with sr25519
-        └── Core_Poll() verified the signature
-              └── Checked NFT ownership on Enjin Matrixchain
-                    └── Access granted ✓
-```
+Sign in on the Access Control page using the wallet that owns the configured NFT.
 
-No server stored your credentials. No database was queried. The blockchain was the only authority.
+- Add delegated wallets and optional access schedules.
+- Configure permitted route overrides.
+- Select **Sign & Save**, scan the signing QR code and approve the policy with the owner wallet. If enabling hardware protection or setting a PIN during first commissioning, stage those changes first (steps 6 and 7) so one signature commits the entire policy.
 
----
+After successful signing, open [http://localhost:8080/relay](http://localhost:8080/relay) and authenticate with an eligible wallet. The SDK verifies the signature and the route authorization before executing the configured action.
 
-## Step 6 — Add a real door
+## 6. Enable hardware security (optional for the example)
 
-In `main_with_sdk.cpp`, the relay is already configured:
+CoreSDK initially uses software protection. Hardware integrity protection and the emergency PIN are separate features.
 
-```cpp
-// Register the door route (GUEST = whitelist + admin)
-Core_RegisterRoute("relay", CORE_ROLE_GUEST, "DOOR-1", nullptr, true);
+Prepare the platform before attempting activation:
 
-// Bind GPIO pin 18 to the relay, pulse for 2 seconds
-Core_RegisterCommand("relay", 18, 2000);
-```
+- **Windows TPM 2.0:** install the matching OCU TPM service using the supplied `OCU-Service.ps1` and `OCU_TPM_Service.exe`, registering the actual `ocu_example.exe` path and the standard account that runs it. Installation requires administrative privileges; run the example itself without elevation. A manual service may remain stopped until needed.
+- **Linux OP-TEE:** the manufacturer must provide a working OP-TEE runtime, libteec, a protected timer and the matching signed OCU Trusted Application (TA). RPMB is preferred when supported; REE FS is a fallback without independent hardware rollback protection. See the CoreSDK integration documentation for TA deployment.
 
-Change `18` to your actual GPIO pin. Change `2000` to the pulse duration your lock needs.
+Then, from the running example:
 
----
+1. Wait until synchronization completes and sign in as the NFT owner on `/accesses`.
+2. Open **Device security** using the shield icon.
+3. Select **Enable TPM 2.0** or **Enable OP-TEE**, depending on the detected backend.
+4. Optionally select **Set new PIN**. A PIN is **not required** to activate hardware integrity protection.
+5. Select **Sign & Save** and authorize the pending policy with the owner wallet.
+6. Reopen Device security after the successful commit. Confirm the active backend, storage type and whitelist rollback protection.
 
-## Step 7 — Add the admin panel
+If hardware is unavailable, the example can remain in software mode. An already-enrolled hardware backend that becomes unavailable must be recovered through the authorized recovery flow; it does not silently enable a software PIN.
 
-The admin panel is already configured in the example:
+## 7. Configure and test emergency access
 
-```cpp
-Core_RegisterRoute("accesses", CORE_ROLE_ADMIN, "ACCESS CONTROL", "/accesscontrol", false);
-```
+To use an emergency PIN, open Device security, set a PIN and sign the policy. Without a configured and committed PIN, emergency access is unavailable.
 
-Open `http://localhost:8080/accesses` and sign with the NFT owner wallet. You can:
+On an isolated test controller, disconnect the network and request access from `/relay`. The PIN screen is shown only when emergency access is eligible. Wrong attempts are persistently counted; the SDK returns the remaining lockout time when applicable. Native ADMIN routes cannot be authorized by the emergency PIN.
 
-- **Add addresses** to the whitelist (Section 01)
-- **Approve** intercepted wallets (Section 02)
-- **Set temporal constraints** — valid from/to, recurring schedules
-- **Lock/Open routes** at runtime (Section 04)
-- **Update the emergency PIN** (shield icon)
-- **Sign & Save** — all changes require your wallet signature
+## 8. Production integration
 
----
+The sample relay registration is in `example/main_with_sdk.cpp`. Adapt the GPIO callback, pin and pulse duration to your hardware and test on an isolated load.
 
-## Step 8 — Go to production
+Use the supplied production binary and manufacturer-approved configuration injector to personalize the device identity. Do not inject a default PIN or use test overrides in production. Preserve the verified `Data/` directory on approved updates.
 
-### Inject config into the binary
+Use the precompiled SDK, the matching header, the signed TA or TPM service where required, and the manufacturer-controlled secure boot and OTA chain. Restrict physical access to the EEPROM and direct actuator connections. Run the application with least privilege; expose it through a properly secured HTTPS interface.
 
-```bash
-python3 inject_config.py \
-  --so CoreSDK.so \
-  --serial "MY-DEVICE-001" \
-  --key "my-secret-key-here" \
-  --rpc "https://rpc.matrix.blockchain.enjin.io" \
-  --collection "3333" \
-  --pin "1234"
-```
+The reference HTTP listener is for local development. Do not expose it directly to the Internet.
 
-The values are XOR-obfuscated inside the binary — invisible to `strings`.
-
-### Remove test.cfg
-
-In production the binary reads config from itself. Delete `test.cfg` — if it's present, it overrides the injected values.
-
-### Apply security best practices
-
-See `SECURITY_BEST_PRACTICES.md` for the full deployment hardening guide. The essentials:
-
-```bash
-# Dedicated user
-sudo useradd -r -s /usr/sbin/nologin ocu
-sudo usermod -aG gpio,i2c ocu
-
-# Lock down
-sudo chown -R ocu:ocu /opt/ocu /data/ocu
-sudo chmod 700 /opt/ocu
-
-# Run as ocu
-sudo -u ocu /opt/ocu/ocu_core
-```
-
----
-
-## Common scenarios
-
-### "I want open access for a public event"
-
-From the admin panel, Route Control → click **Open** on the relay route. Anyone with a wallet can enter, all wallets are logged. Click **Close** to restore whitelist mode. Remember to **Sign & Save**.
-
-### "I want to lock the door to admin only"
-
-Route Control → click **Lock**. Only the NFT owner can enter. Useful during maintenance. Note: in emergency mode (server down or EEPROM removed), locked routes revert to PIN access like all non-admin routes — the lock is enforced only while the blockchain is reachable.
-
-If you need a door that is **permanently admin-only** (no emergency PIN fallback), register it as a native ADMIN route:
-
-```cpp
-Core_RegisterRoute("vault_door", CORE_ROLE_ADMIN, "VAULT", nullptr, false);
-Core_RegisterCommand("vault_door", 25, 2000);
-```
-
-Native ADMIN routes never open via emergency PIN — if the blockchain is unreachable, the door stays locked. Use this for high-security zones where denial of access is preferable to unauthorized entry.
-
-### "The server is down"
-
-Emergency mode activates automatically. The PIN configured in step 2 (default: `1234`) grants GUEST access. Change it from the admin panel.
-
-### "I lost my phone / wallet compromised"
-
-1. Remove the EEPROM from the device (kill switch)
-2. Transfer the NFT to a new wallet on [console.enjin.io](https://console.enjin.io)
-3. Re-insert the EEPROM
-4. Sign in with the new wallet — you're the new admin
-
-### "I want multiple doors"
-
-Register one route per door:
-
-```cpp
-Core_RegisterRoute("front",  CORE_ROLE_GUEST, "FRONT DOOR",  nullptr, true);
-Core_RegisterCommand("front", 18, 2000);
-
-Core_RegisterRoute("garage", CORE_ROLE_GUEST, "GARAGE",      nullptr, true);
-Core_RegisterCommand("garage", 23, 3000);
-
-Core_RegisterRoute("gate",   CORE_ROLE_NONE,  "MAIN GATE",   nullptr, false);
-Core_RegisterCommand("gate",  24, 5000);
-```
-
-Each route gets its own login page, GPIO pin, and access level.
-
----
-
-## Next steps
-
-| Topic | Document |
-|-------|----------|
-| Full API reference | `README.md` |
-| Security hardening | `SECURITY_BEST_PRACTICES.md` |
-| Integration example | `main_with_sdk.cpp` |
-| Provisioning automation | README → Provisioning Guide |
-| Enjin NFT setup | [docs.enjin.io](https://docs.enjin.io) |
-| Enjin ecosystem | [enjin.io/ecosystem/on-chain-unlock](https://enjin.io/ecosystem/on-chain-unlock/) |
+See [README.md](README.md), [SECURITY_BEST_PRACTICES.md](SECURITY_BEST_PRACTICES.md) and the CoreSDK 2.0.0 Integrator Reference for API contracts, security controls and recovery procedures.
