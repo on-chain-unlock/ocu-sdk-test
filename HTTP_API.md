@@ -25,7 +25,7 @@ During a Relaychain timeout, check guest_during_sync before offering a guest QR.
 | --- | --- | --- |
 | GET | /api/admin/whitelist/pending | Pending requests. |
 | GET | /api/admin/whitelist/active | May return provisional entries when dirty. |
-| POST | /api/admin/whitelist/add | Tries approval by address and name first. Only the 404 fallback passes valid_from, valid_to and schedule to direct add. |
+| POST | /api/admin/whitelist/add | If any of `valid_from`, `valid_to` or `schedule` is present, stage the address directly with its constraints. Otherwise reject an already listed address (409), try pending approval and use direct add only on 404. |
 | POST | /api/admin/whitelist/remove | Stage removal by address. |
 | POST | /api/admin/whitelist/save | Start signing. Poll with PID whitelist and the returned nonce. |
 | GET | /api/admin/whitelist/dirty | Check for pending edits. |
@@ -41,7 +41,7 @@ During a Relaychain timeout, check guest_during_sync before offering a guest QR.
 | GET | /api/admin/routes | Registered routes and modes. |
 | POST | /api/admin/device/label | Set label, maximum 20 bytes. |
 
-**Delegation limits.** Pending approval does not apply submitted time constraints. For a restricted grant, use the direct native add path with the intended constraints. Do not sign a broader approval. The list response omits recurring schedules.
+**Delegation limits.** A pending request supplies an address. The administrator chooses the access rules before signing. The HTTP handler calls `Core_Admin_AddAddress` directly for explicit policy fields, even for a pending address. The native `Core_Admin_ApproveAddress` accepts no time constraints. Supply nonnegative integer timestamps and an array for `schedule` when present. Invalid field types return 400. The list response omits recurring schedules. Keep the intended schedule available for review before signing.
 
 All three hardware requests require online owner authorization and the header `X-OCU-Action: security`. If present, Sec-Fetch-Site must be same-origin. Recovery additionally requires `X-OCU-Confirm: RESET-OCU`. Never invoke recovery automatically.
 

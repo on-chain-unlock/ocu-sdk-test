@@ -155,8 +155,8 @@ void Core_CleanExpired(void);
  * role:         Minimum required role.
  * title:        Human-readable title (e.g. "MAIN GATE").
  * redirect_url: Post-auth redirect URL. NULL or "" = no redirect.
- * allow_open:   If true, this route can be toggled at runtime with
- *               Core_SetRouteOpen() (useful for physical relays, gates).
+ * allow_open:   For GUEST routes, true allows an administrator to use
+ *               Core_SetRouteMode() with CORE_ROUTE_OPEN.
  *               Set false for routes that must never be open to everyone
  *               (cameras, control panels, etc.).
  *               Only affects GUEST routes — ADMIN routes are always

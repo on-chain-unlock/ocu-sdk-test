@@ -1,7 +1,2 @@
-# Auto detect text files and perform LF normalization
-* text=auto
-*.cpp text eol=lf
-*.hpp text eol=lf
-*.h text eol=lf
-*.c text eol=lf
-*.md text eol=lf
+# Preserve the exact bytes covered by SHA512SUMS on Windows and Linux.
+* -text

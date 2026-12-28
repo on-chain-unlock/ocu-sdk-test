@@ -7,6 +7,8 @@ The Linux ARM64 and Windows x64 packages supply precompiled, obfuscated librarie
 
 [Quick start](QUICKSTART.md) · [HTTP routes](HTTP_API.md) · [Windows TPM](TPM.md) · [Linux OP-TEE](OP-TEE.md) · [Security](SECURITY.md) · [Access protocol](OCU_Access_Protocol_2.0.0.pdf) · [White paper](OCU-WhitePaper-en_2.0.0.pdf)
 
+Verify the distribution before building. From the repository root, run `sha512sum -c SHA512SUMS` in Linux or WSL. Verify the origin of the manifest separately. The example build links the versioned ARM64 library and copies it beside the executable as `libcoresdk.so.2`.
+
 Both bundled libraries use **test mode**, including when the example is built in Release. Copy `test.cfg.example` to `test.cfg` and set your test NFT identifiers. Use an isolated network and a disconnected test load. The example listens on all IPv4 interfaces on port 8080. The relay example can drive GPIO 18. Keep the public demo identity away from live controllers.
 
 The manufacturer injector is optional and requires a compatible, clean binary. The demo needs no injection. Never commit personalized binaries or private configuration. XOR obscures stored strings and provides no secrecy.
